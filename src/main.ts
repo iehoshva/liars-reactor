@@ -7,6 +7,17 @@ import { SoundEngine } from './audio';
 import { ReactorCanvas } from './reactorCanvas';
 import { renderPortraitSvg } from './portraits';
 import { getRandomSeed, getTodaySeed } from './rng';
+import {
+  UI_TEXT,
+  getBluffOptions,
+  getCardText,
+  getRoleText,
+  getTellLabel,
+  loadLang,
+  renderManualHtml,
+  saveLang,
+  type Lang,
+} from './i18n';
 import type {
   BluffType,
   CardCategory,
@@ -16,19 +27,9 @@ import type {
   RelicId,
   RoleId,
   Seat,
-  TellState,
 } from './types';
 
 const AI_TURN_DELAY_MS = 650;
-
-const TELL_LABELS: Record<TellState, string> = {
-  calm: 'TENANG',
-  nervous: 'GUGUP',
-  bluffing: 'GERTAK',
-  furious: 'MURKA',
-  smirking: 'LICIK',
-  fried: 'HANGUS',
-};
 
 const CATEGORY_LABELS: Record<CardCategory, string> = {
   power: 'PWR',
@@ -38,13 +39,6 @@ const CATEGORY_LABELS: Record<CardCategory, string> = {
   cult: 'CULT',
   curse: 'CURSE',
 };
-
-const BLUFF_OPTIONS: Array<{ id: BluffType; label: string; key: string; hint: string }> = [
-  { id: 'none', label: 'DIAM', key: 'Q', hint: 'Main tanpa bicara [Q]' },
-  { id: 'safe', label: 'AMAN BRO', key: 'W', hint: 'Klaim reaktor masih aman [W]' },
-  { id: 'critical', label: 'KRITIS!', key: 'E', hint: 'Gertak reaktor hampir meledak [E]' },
-  { id: 'accuse', label: 'TUDUH!', key: 'T', hint: 'Tuduh AI terakhir berbohong [T]' },
-];
 
 type ShopMode = 'browse' | 'upgrade' | 'burn';
 
@@ -68,6 +62,8 @@ class LiarsReactorApp {
   private tableMounted = false;
   private showTitle = true;
   private showDeckModal = false;
+  private showManualModal = false;
+  private lang: Lang = loadLang();
   private shopMode: ShopMode = 'browse';
 
   constructor(root: HTMLElement) {
@@ -91,12 +87,23 @@ class LiarsReactorApp {
 
       const key = e.key.toLowerCase();
 
+      if (key === 'h') {
+        e.preventDefault();
+        this.toggleManual();
+        return;
+      }
+
       if (key === 'm' && !this.showTitle) {
         this.toggleMute();
         return;
       }
 
       if (key === 'escape') {
+        if (this.showManualModal) {
+          this.showManualModal = false;
+          this.syncManualOverlay();
+          return;
+        }
         if (this.showDeckModal) {
           this.showDeckModal = false;
           this.updateModalLayer();
@@ -109,7 +116,7 @@ class LiarsReactorApp {
         }
       }
 
-      if (this.showTitle) return;
+      if (this.showManualModal || this.showTitle) return;
 
       const phase = this.state.phase;
 
@@ -583,8 +590,77 @@ class LiarsReactorApp {
     this.updateModalLayer();
   }
 
+  private toggleLang(): void {
+    this.lang = this.lang === 'id' ? 'en' : 'id';
+    saveLang(this.lang);
+    this.render();
+    this.syncManualOverlay();
+  }
+
+  private toggleManual(): void {
+    this.showManualModal = !this.showManualModal;
+    this.syncManualOverlay();
+  }
+
+  private syncManualOverlay(): void {
+    const existing = document.getElementById('manual-overlay-root');
+    if (!this.showManualModal) {
+      existing?.remove();
+      return;
+    }
+
+    const host = existing ?? document.createElement('div');
+    host.id = 'manual-overlay-root';
+    const isEn = this.lang === 'en';
+    host.innerHTML = `
+      <div class="modal-backdrop" id="manual-backdrop">
+        <section class="modal-box wide steel-plate" role="dialog" aria-modal="true" aria-label="Field Manual">
+          <div class="hazard-bar"></div>
+          <div class="modal-body">
+            <div class="modal-header-row">
+              <div>
+                <h2 class="modal-title">☢ ${isEn ? 'FIELD MANUAL // UNIT-04' : 'MANUAL OPERASI // UNIT-04'}</h2>
+                <p class="modal-sub">${
+                  isEn
+                    ? 'Everything you need to survive 16 sectors, manipulate Syndicate AIs, and break the math.'
+                    : 'Panduan lengkap bertahan 16 sektor, memanipulasi AI Sindikat, dan merakit kombo kartu.'
+                }</p>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <button type="button" class="btn btn-sm lang-toggle" id="btn-manual-lang">${
+                  isEn ? '🌐 EN → ID' : '🌐 ID → EN'
+                }</button>
+                <button type="button" class="btn btn-sm" id="btn-close-manual">${UI_TEXT[this.lang].closeEsc}</button>
+              </div>
+            </div>
+            ${renderManualHtml(this.lang)}
+          </div>
+        </section>
+      </div>
+    `;
+
+    if (!existing) {
+      document.body.appendChild(host);
+    }
+
+    host.querySelector('#btn-close-manual')?.addEventListener('click', () => {
+      this.showManualModal = false;
+      this.syncManualOverlay();
+    });
+    host.querySelector('#btn-manual-lang')?.addEventListener('click', () => {
+      this.toggleLang();
+    });
+    host.querySelector('#manual-backdrop')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) {
+        this.showManualModal = false;
+        this.syncManualOverlay();
+      }
+    });
+  }
+
   private renderTitleScreen(): void {
     const todaySeed = getTodaySeed();
+    const tr = UI_TEXT[this.lang];
     this.root.innerHTML = `
       <main class="title-screen">
         <section class="title-panel steel-plate" aria-label="Liar's Reactor Title">
@@ -592,7 +668,14 @@ class LiarsReactorApp {
           <div class="title-body">
             <div class="title-eyebrow">
               <span><span class="live-dot"></span>SECTOR-04 // CONTAINMENT TERMINAL</span>
-              <span>ZERO-API • 100% LOCAL</span>
+              <div class="title-top-controls">
+                <button type="button" class="btn btn-sm lang-toggle" id="btn-title-lang" title="Switch Language (ID / EN)">
+                  🌐 ${this.lang.toUpperCase()}
+                </button>
+                <button type="button" class="btn btn-sm" id="btn-title-manual" title="Field Manual [H]">
+                  ${tr.manualBtn} [H]
+                </button>
+              </div>
             </div>
 
             <div class="title-logo-row">
@@ -609,52 +692,55 @@ class LiarsReactorApp {
                 <h1 class="title-heading">
                   LIAR'S REACTOR<span class="title-version-tag">v2.0</span>
                 </h1>
-                <p class="title-sub">Nuclear Bluff Roguelike • Text-RPG Encounters • 9 Syndicate Rivals</p>
+                <p class="title-sub">${tr.subtitle}</p>
               </div>
             </div>
 
             <ol class="title-rules">
               <li>
                 <span class="rule-num">01</span>
-                <span><strong>Pilih 1 dari 5 Operator Role:</strong> Insinyur Gila, Penipu Sindikat, Saboteur, Auditor Dingin, atau Kultis Radiasi — masing-masing punya dek awal, relik, &amp; pasif perusak matematika.</span>
+                <span>${tr.rule1}</span>
               </li>
               <li>
                 <span class="rule-num">02</span>
-                <span><strong>Gertak 9 Rival Sindikat:</strong> Mainkan kartu sambil melempar gertakan (<strong>AMAN BRO</strong> / <strong>KRITIS!</strong> / <strong>TUDUH!</strong>). AI mengingat dendam kebohonganmu lintas lantai.</span>
+                <span>${tr.rule2}</span>
               </li>
               <li>
                 <span class="rule-num">03</span>
-                <span><strong>16 Sektor, Lantai Heal &amp; Pasar Gelap:</strong> Pulihkan diri di <strong>Decontamination Bay</strong> sebelum 4 Boss Anomali, upgrade kartu <strong>+</strong> atau bakar Kutukan, lalu tembus <strong>ENDLESS OVERDRIVE</strong>.</span>
+                <span>${tr.rule3}</span>
               </li>
             </ol>
 
             <div class="title-actions">
               <button type="button" class="btn btn-primary" id="btn-play-run">
-                ▶ PLAY RUN
+                ${tr.playRun}
               </button>
               <button type="button" class="btn btn-tritium" id="btn-daily-run">
-                ☢ DAILY SEED (${escapeHtml(todaySeed)})
+                ${tr.dailySeed} (${escapeHtml(todaySeed)})
               </button>
             </div>
 
             <div class="title-seed-row">
-              <label for="custom-seed-input">CUSTOM SEED:</label>
+              <label for="custom-seed-input">${tr.customSeedLabel}</label>
               <input
                 id="custom-seed-input"
                 class="seed-input"
                 type="text"
                 maxlength="24"
-                placeholder="MISAL: PRIPYAT-86"
+                placeholder="${tr.customSeedPlaceholder}"
                 autocomplete="off"
                 spellcheck="false"
               />
-              <button type="button" class="btn btn-sm" id="btn-custom-run">LOAD</button>
+              <button type="button" class="btn btn-sm" id="btn-custom-run">${tr.loadBtn}</button>
             </div>
           </div>
           <div class="hazard-bar"></div>
         </section>
       </main>
     `;
+
+    this.root.querySelector('#btn-title-lang')?.addEventListener('click', () => this.toggleLang());
+    this.root.querySelector('#btn-title-manual')?.addEventListener('click', () => this.toggleManual());
 
     this.root.querySelector('#btn-play-run')?.addEventListener('click', () => {
       this.openRoleSelect(getRandomSeed(), false);
@@ -677,10 +763,12 @@ class LiarsReactorApp {
 
   private renderRoleSelectScreen(): void {
     const s = this.state;
-    const cardsHtml = ROLE_LIST.map((role, idx) => {
+    const tr = UI_TEXT[this.lang];
+    const cardsHtml = ROLE_LIST.map((rawRole, idx) => {
+      const role = getRoleText(rawRole.id, this.lang);
       const startRelic = RELICS[role.startingRelic];
       const sigCardsHtml = role.signatureCards
-        .map((cid) => `<span class="role-chip">${escapeHtml(CARDS[cid].name)}</span>`)
+        .map((cid) => `<span class="role-chip">${escapeHtml(getCardText(cid, false, this.lang).name)}</span>`)
         .join('');
 
       return `
@@ -704,19 +792,19 @@ class LiarsReactorApp {
           </div>
 
           <div class="role-passive-box">
-            <span class="role-passive-name">PASIF: ${escapeHtml(role.passiveName)}</span>
+            <span class="role-passive-name">${tr.passiveLabel}: ${escapeHtml(role.passiveName)}</span>
             <span class="role-passive-desc">${escapeHtml(role.passiveDesc)}</span>
           </div>
 
           <div class="role-loadout">
-            <span class="role-loadout-label">RELIK &amp; KARTU KHAS</span>
+            <span class="role-loadout-label">${tr.startRelicLabel} &amp; ${tr.startCardsLabel}</span>
             <div class="role-chips">
               <span class="role-chip relic" title="${escapeAttr(startRelic.description)}">★ ${escapeHtml(startRelic.name)}</span>
               ${sigCardsHtml}
             </div>
           </div>
 
-          <div class="role-cta">DEPLOY OPERATOR ▶</div>
+          <div class="role-cta">${tr.deployRole} ▶</div>
         </button>
       `;
     }).join('');
@@ -725,20 +813,26 @@ class LiarsReactorApp {
       <main class="role-select-screen">
         <header class="role-select-header steel-plate">
           <div>
-            <h1 class="role-select-title">PILIH OPERATOR REAKTOR</h1>
+            <h1 class="role-select-title">${tr.roleSelectTitle}</h1>
             <p class="role-select-sub">
-              SEED: <strong>${escapeHtml(s.seed)}</strong>${s.isDaily ? ' (DAILY)' : ''} • Tekan [1–5] atau klik untuk langsung turun ke Sektor 1.
+              SEED: <strong>${escapeHtml(s.seed)}</strong>${s.isDaily ? ' (DAILY)' : ''} • ${tr.roleSelectSub}
             </p>
           </div>
-          <button type="button" class="btn btn-sm" id="btn-role-back">← KEMBALI</button>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button type="button" class="btn btn-sm lang-toggle" id="btn-role-lang">🌐 ${this.lang.toUpperCase()}</button>
+            <button type="button" class="btn btn-sm" id="btn-role-manual">${tr.manualBtn} [H]</button>
+            <button type="button" class="btn btn-sm" id="btn-role-back">${tr.backTitle}</button>
+          </div>
         </header>
 
-        <section class="role-grid" aria-label="Pilih Role Operator">
+        <section class="role-grid" aria-label="Select Operator Role">
           ${cardsHtml}
         </section>
       </main>
     `;
 
+    this.root.querySelector('#btn-role-lang')?.addEventListener('click', () => this.toggleLang());
+    this.root.querySelector('#btn-role-manual')?.addEventListener('click', () => this.toggleManual());
     this.root.querySelector('#btn-role-back')?.addEventListener('click', () => {
       this.openTitleScreen();
     });
@@ -840,16 +934,22 @@ class LiarsReactorApp {
 
       <div class="hud-group">
         <div class="relic-strip" aria-label="Active Relics">${relicsHtml}</div>
-        <button type="button" class="btn btn-sm" id="btn-deck-view" title="Lihat Master Deck [D]">
-          🃏 DEK (${s.masterDeck.length}) [D]
+        <button type="button" class="btn btn-sm" id="btn-deck-view" title="Master Deck [D]">
+          🃏 ${UI_TEXT[this.lang].deckBtn} (${s.masterDeck.length}) [D]
+        </button>
+        <button type="button" class="btn btn-sm" id="btn-manual" title="Field Manual [H]">
+          ? [H]
+        </button>
+        <button type="button" class="btn btn-sm lang-toggle" id="btn-hud-lang" title="Switch Language (ID / EN)">
+          ${this.lang.toUpperCase()}
         </button>
         <button type="button" class="btn btn-sm" id="btn-mute" title="Toggle Audio [M]">
           ${this.sound.muted ? '🔇' : '🔊'}
         </button>
-        <button type="button" class="btn btn-sm" id="btn-restart" title="Mulai Run Baru (Pilih Role)">
-          ↻ NEW
+        <button type="button" class="btn btn-sm" id="btn-restart" title="New Run">
+          ↻ ${UI_TEXT[this.lang].newBtn}
         </button>
-        <button type="button" class="btn btn-sm" id="btn-menu" title="Kembali ke Title Screen">
+        <button type="button" class="btn btn-sm" id="btn-menu" title="Title Screen">
           ☰
         </button>
       </div>
@@ -859,6 +959,8 @@ class LiarsReactorApp {
       this.showDeckModal = !this.showDeckModal;
       this.updateModalLayer();
     });
+    hud.querySelector('#btn-manual')?.addEventListener('click', () => this.toggleManual());
+    hud.querySelector('#btn-hud-lang')?.addEventListener('click', () => this.toggleLang());
     hud.querySelector('#btn-mute')?.addEventListener('click', () => this.toggleMute());
     hud.querySelector('#btn-restart')?.addEventListener('click', () => {
       this.openRoleSelect(getRandomSeed(), false);
@@ -962,7 +1064,7 @@ class LiarsReactorApp {
                   </div>
                 </div>
                 ${isotopeBadge}
-                <span class="tell-badge" data-tell="${seat.tell}">${TELL_LABELS[seat.tell]}</span>
+                <span class="tell-badge" data-tell="${seat.tell}">${getTellLabel(seat.tell, this.lang)}</span>
               </div>
 
               <div class="speech-bubble ${seat.speech ? '' : 'empty'}" title="${escapeAttr(speechText)}">
@@ -1062,7 +1164,7 @@ class LiarsReactorApp {
     const def = CARDS[inst.id];
     const isUpgraded = Boolean(inst.upgraded);
     const badge = isUpgraded ? def.upgradedBadge : def.badge;
-    const desc = isUpgraded ? def.upgradedDescription : def.description;
+    const cardText = getCardText(inst.id, isUpgraded, this.lang);
     const classes = [
       'card-btn',
       isUpgraded ? 'card-upgraded' : '',
@@ -1074,7 +1176,7 @@ class LiarsReactorApp {
     const flagsHtml = [
       isUpgraded ? '<span class="card-plus-tag">+UPG</span>' : '',
       def.exhaust ? '<span class="card-exhaust-tag">EXHAUST</span>' : '',
-      def.isCurse ? '<span class="card-curse-tag">KUTUKAN</span>' : '',
+      def.isCurse ? `<span class="card-curse-tag">${this.lang === 'en' ? 'CURSE' : 'KUTUKAN'}</span>` : '',
     ]
       .filter(Boolean)
       .join('');
@@ -1094,8 +1196,8 @@ class LiarsReactorApp {
           </div>
           <span class="card-badge">${escapeHtml(badge)}</span>
         </div>
-        <div class="card-name">${escapeHtml(def.name)}${isUpgraded ? ' +' : ''}</div>
-        <div class="card-desc">${escapeHtml(desc)}</div>
+        <div class="card-name">${escapeHtml(cardText.name)}</div>
+        <div class="card-desc">${escapeHtml(cardText.desc)}</div>
         ${flagsHtml ? `<div class="card-flags">${flagsHtml}</div>` : ''}
       </button>
     `;
@@ -1106,8 +1208,9 @@ class LiarsReactorApp {
     if (!consoleEl) return;
 
     const s = this.state;
+    const tr = UI_TEXT[this.lang];
     const player = this.getPlayerSeat();
-    const role = ROLES[s.roleId];
+    const role = getRoleText(s.roleId, this.lang);
     const canPlay = s.phase === 'player_turn' && Boolean(player?.alive);
 
     const hpPips = player
@@ -1117,7 +1220,9 @@ class LiarsReactorApp {
         }).join('')
       : '';
 
-    const bluffHtml = BLUFF_OPTIONS.map((opt) => {
+    const bluffOpts = getBluffOptions(this.lang);
+    const activeBluffOpt = bluffOpts.find((o) => o.id === this.selectedBluff) ?? bluffOpts[0];
+    const bluffHtml = bluffOpts.map((opt) => {
       const sel = this.selectedBluff === opt.id ? 'selected' : '';
       return `
         <button
@@ -1141,18 +1246,18 @@ class LiarsReactorApp {
         <div class="player-vitals">
           <span class="player-tag" style="color: ${role.accentColor}">${escapeHtml(role.name.toUpperCase())}</span>
           <div class="seat-hp" aria-label="Player HP">${hpPips}</div>
-          ${player?.gaslightGuard ? '<span class="relic-chip">GUARD AKTIF</span>' : ''}
+          ${player?.gaslightGuard ? `<span class="relic-chip">${tr.guardActive}</span>` : ''}
           ${player && player.plantedIsotopes > 0 ? `<span class="isotope-tag">☢×${player.plantedIsotopes}</span>` : ''}
         </div>
 
-        <div class="bluff-bar" role="group" aria-label="Pilih Gertakan">
-          <span class="bluff-caption">GERTAK:</span>
+        <div class="bluff-bar" role="group" aria-label="Bluff Controls">
+          <span class="bluff-caption" title="${escapeAttr(activeBluffOpt.hint)}">${tr.bluffCaption}</span>
           ${bluffHtml}
         </div>
       </div>
 
-      <div class="hand-row" style="--hand-cols: ${handCols}" aria-label="Kartu di Tangan">
-        ${handHtml || '<div class="ticker-item">Tidak ada kartu di tangan.</div>'}
+      <div class="hand-row" style="--hand-cols: ${handCols}" aria-label="Player Hand">
+        ${handHtml || `<div class="ticker-item">${tr.noCards}</div>`}
       </div>
     `;
 
