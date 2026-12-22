@@ -1,0 +1,13 @@
+{
+  "name": "liars-reactor",
+  "compatibility_date": "2026-05-15",
+  "assets": {
+    "directory": "./dist"
+  },
+  "routes": [
+    {
+      "pattern": "reactor.coffenova.com",
+      "custom_domain": true
+    }
+  ]
+}
