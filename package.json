@@ -1,0 +1,17 @@
+{
+  "name": "liars-reactor",
+  "version": "1.0.0",
+  "private": false,
+  "description": "Zero-API nuclear roguelike card game of bluffs, broken math, and vengeful Syndicate AIs.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --test src/game.test.ts"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}
