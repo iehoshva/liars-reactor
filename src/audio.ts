@@ -93,6 +93,18 @@ export class SoundEngine {
         this.tone(ctx, 'square', 140, 88, now + 0.04, 0.08, 0.05);
         break;
       }
+      case 'cult': {
+        // Deep resonant ritual pulse
+        this.tone(ctx, 'sawtooth', 110, 82, now, 0.22, 0.12);
+        this.tone(ctx, 'sine', 220, 164, now + 0.03, 0.2, 0.14);
+        break;
+      }
+      case 'curse': {
+        // Corroded static buzz
+        this.tone(ctx, 'sawtooth', 95, 64, now, 0.18, 0.11);
+        this.noiseBurst(ctx, 'bandpass', 900, 3.0, now, 0.14, 0.14);
+        break;
+      }
     }
   }
 

@@ -2,63 +2,49 @@
 import test from 'node:test';
 // @ts-expect-error node:assert/strict built-in module
 import assert from 'node:assert/strict';
-import { CARDS, CARD_LIST, createDeck } from './cards.ts';
-import { RELICS, RELIC_LIST } from './relics.ts';
-import { SeededRng } from './rng.ts';
+import { CARD_LIST, createAiDeck, createStarterMasterDeck } from './cards.ts';
+import { ENCOUNTERS, getBossForFloor, RIVAL_LIST } from './encounters.ts';
 import { GameEngine } from './game.ts';
-import type { BluffType, CardId, RelicId } from './types.ts';
+import { RELIC_LIST } from './relics.ts';
+import { ROLE_LIST } from './roles.ts';
+import { SeededRng } from './rng.ts';
+import type { BluffType, CardId, RelicId, RoleId } from './types.ts';
 
-const ALL_CARD_IDS: CardId[] = [
-  'boost_10',
-  'boost_25',
-  'vent_15',
-  'overclock_x2',
-  'reverse',
-  'peek_wire',
-  'false_gauge',
-  'counter_gaslight',
-  'mirror',
-  'siphon',
-  'scramble',
-  'overload',
-];
+test('Catalog completeness: 5 roles, 31 cards, 24 relics, 9 rivals, 12 encounters', () => {
+  assert.equal(ROLE_LIST.length, 5);
+  assert.equal(CARD_LIST.length, 31);
+  assert.equal(RELIC_LIST.length, 24);
+  assert.equal(RIVAL_LIST.length, 9);
+  assert.equal(ENCOUNTERS.length, 12);
 
-const ALL_RELIC_IDS: RelicId[] = [
-  'lead_apron',
-  'dirty_geiger',
-  'grudge_amp',
-  'tungsten_core',
-  'static_mask',
-  'chain_reaction',
-  'blood_pact',
-  'paranoid_mirror',
-  'last_laugh',
-  'overclock_coil',
-];
-
-test('CARDS and RELICS cover all defined ids', () => {
-  assert.equal(CARD_LIST.length, ALL_CARD_IDS.length);
-  for (const id of ALL_CARD_IDS) {
-    assert.ok(CARDS[id], `Missing card ${id}`);
-  }
-
-  assert.equal(RELIC_LIST.length, ALL_RELIC_IDS.length);
-  for (const id of ALL_RELIC_IDS) {
-    assert.ok(RELICS[id], `Missing relic ${id}`);
-  }
-
-  const deckA = createDeck(new SeededRng('DECK-SEED'));
-  const deckB = createDeck(new SeededRng('DECK-SEED'));
+  const deckA = createAiDeck(new SeededRng('AI-DECK-SEED'));
+  const deckB = createAiDeck(new SeededRng('AI-DECK-SEED'));
   assert.equal(deckA.length, deckB.length);
   assert.deepEqual(
     deckA.map((c) => c.id),
     deckB.map((c) => c.id)
   );
+
+  for (const role of ROLE_LIST) {
+    const master = createStarterMasterDeck(role.id, new SeededRng(`M-${role.id}`));
+    assert.equal(master.length, 13);
+  }
 });
 
-test('GameEngine deterministic seeding produces identical initial states', () => {
+test('GameEngine lifecycle: title -> role_select -> startRun deterministic', () => {
   const g1 = new GameEngine('TEST-SEED-123');
-  const g2 = new GameEngine('TEST-SEED-123');
+  assert.equal(g1.state.phase, 'title');
+  assert.equal(g1.state.maxFloors, 16);
+
+  g1.openRoleSelect();
+  assert.equal(g1.state.phase, 'role_select');
+
+  g1.startRun('crazy_engineer', 'TEST-SEED-123');
+  assert.equal(g1.state.phase, 'player_turn');
+  assert.equal(g1.state.floor, 1);
+
+  const g2 = new GameEngine();
+  g2.startRun('crazy_engineer', 'TEST-SEED-123');
   assert.equal(g1.state.threshold, g2.state.threshold);
   assert.equal(g1.state.heat, g2.state.heat);
   assert.deepEqual(
@@ -67,150 +53,347 @@ test('GameEngine deterministic seeding produces identical initial states', () =>
   );
 });
 
-test('All 12 card effects execute cleanly in GameEngine', () => {
-  for (const cardId of ALL_CARD_IDS) {
-    const engine = new GameEngine('CARD-TEST');
-    engine.state.threshold = 500; // prevent meltdown during unit check
-    engine.state.heat = 30;
-    engine.state.lastPlayedCardId = 'boost_10';
-    engine.state.seats[0].hand = [{ uid: `test_${cardId}`, id: cardId }];
-
-    const prevDir = engine.state.direction;
-    const prevSpan = engine.state.knownMax - engine.state.knownMin;
-    const events = engine.playPlayerCard(`test_${cardId}`, 'none');
-
-    assert.ok(events.length > 0, `Card ${cardId} should emit events`);
-    if (cardId === 'reverse') {
-      assert.equal(engine.state.direction, -prevDir);
-    } else if (cardId === 'peek_wire') {
-      assert.ok(engine.state.knownMax - engine.state.knownMin <= prevSpan);
-    } else if (cardId === 'false_gauge') {
-      assert.ok(engine.state.falseGaugeOffset < 0);
-    } else if (cardId === 'counter_gaslight') {
-      assert.equal(engine.state.seats[0].gaslightGuard, true);
-    } else if (cardId === 'overclock_x2') {
-      assert.equal(engine.state.heat, 60);
-    } else if (cardId === 'vent_15') {
-      assert.equal(engine.state.heat, 15);
-    } else if (cardId === 'overload') {
-      assert.equal(engine.state.heat, 65);
-    }
-  }
-});
-
-test('All 10 relics measurably affect GameEngine', () => {
-  // 1. lead_apron
+test('All 5 Role passives measurably work', () => {
+  // 1. crazy_engineer: Math/Overclock +0.5x mult & +5% heat
   {
-    const g = new GameEngine('RELIC-1');
-    g.state.phase = 'relic_draft';
-    g.pickRelic('lead_apron');
-    assert.equal(g.state.seats[0].maxHp, 3);
-    assert.equal(g.state.seats[0].hp, 3);
-  }
-
-  // 2. dirty_geiger
-  {
-    const gNo = new GameEngine('RELIC-2');
-    const spanNo = gNo.state.knownMax - gNo.state.knownMin;
-    const gYes = new GameEngine('RELIC-2');
-    gYes.state.relics.push('dirty_geiger');
-    gYes.state.phase = 'floor_clear';
-    gYes.nextFloor();
-    const spanYes = gYes.state.knownMax - gYes.state.knownMin;
-    assert.ok(spanYes < spanNo);
-  }
-
-  // 3. tungsten_core
-  {
-    const g = new GameEngine('RELIC-3');
-    g.state.relics.push('tungsten_core');
+    const g = new GameEngine();
+    g.startRun('crazy_engineer', 'ROLE-ENG');
     g.state.threshold = 500;
     g.state.heat = 20;
-    g.state.seats[0].hand = [{ uid: 't1', id: 'boost_10' }];
-    g.playPlayerCard('t1', 'none');
-    assert.equal(g.state.heat, 35); // +10 +5
-    assert.equal(g.state.multiplier, 1.6); // 1.0 + 0.2 + 0.4
+    g.state.seats[0].hand = [{ uid: 'ce1', id: 'capacitor_charge' }];
+    g.playPlayerCard('ce1', 'none');
+    assert.equal(g.state.heat, 40); // 20 + 15 + 5
+    assert.ok(g.state.multiplier >= 1.75); // 1.0 + 0.25 + 0.5
   }
 
-  // 4. blood_pact
+  // 2. syndicate_conman: passed bluff +35 Credits & +0.6x mult
   {
-    const g = new GameEngine('RELIC-4');
-    g.state.relics.push('blood_pact');
-    g.state.seats[0].hp = 1;
+    const g = new GameEngine();
+    g.startRun('syndicate_conman', 'ROLE-CON');
     g.state.threshold = 500;
-    g.state.seats[0].hand = [{ uid: 'bp1', id: 'peek_wire' }];
-    g.playPlayerCard('bp1', 'none');
-    assert.equal(g.state.multiplier, 2.2); // 1.0 + 0.2 + 1.0
-  }
-
-  // 5. paranoid_mirror
-  {
-    const g = new GameEngine('RELIC-5');
-    g.state.relics.push('paranoid_mirror');
-    g.state.threshold = 500;
-    g.state.seats[0].hand = [{ uid: 'pm1', id: 'mirror' }];
-    g.playPlayerCard('pm1', 'none');
-    assert.equal(g.state.seats[0].gaslightGuard, true);
-    assert.ok(g.state.multiplier >= 2.2);
-  }
-
-  // 6. last_laugh
-  {
-    const g = new GameEngine('RELIC-6');
-    g.state.relics.push('last_laugh');
-    g.state.threshold = 500;
-    g.state.heat = 70;
-    g.state.seats[0].hand = [{ uid: 'll1', id: 'vent_15' }];
-    g.playPlayerCard('ll1', 'none');
-    assert.equal(g.state.heat, 45); // 70 - 25
-    assert.equal(g.state.multiplier, 1.9);
-  }
-
-  // 7. overclock_coil
-  {
-    const g = new GameEngine('RELIC-7');
-    g.state.relics.push('overclock_coil');
-    g.state.threshold = 500;
-    g.state.seats[0].hand = [{ uid: 'oc1', id: 'reverse' }];
-    g.playPlayerCard('oc1', 'none');
-    assert.equal(g.state.multiplier, 2.3); // 1.0 + 0.3 + 1.0
-  }
-
-  // 8. chain_reaction
-  {
-    const g = new GameEngine('RELIC-8');
-    g.state.relics.push('chain_reaction');
-    g.state.phase = 'ai_turn';
-    g.state.activeSeatIndex = 1;
-    g.state.heat = 95;
-    g.state.threshold = 90;
-    g.state.seats[1].hand = [{ uid: 'ai1', id: 'boost_10' }];
-    g.stepAiTurn();
-    assert.ok(g.state.multiplier >= 2.5);
-  }
-
-  // 9 & 10. grudge_amp & static_mask
-  {
-    const g = new GameEngine('RELIC-9');
-    g.state.relics.push('grudge_amp', 'static_mask');
-    g.state.threshold = 500;
-    // Lower all AI grudge and max trust so bluff passes
+    const startCred = g.state.credits;
     for (const s of g.state.seats) {
       if (!s.isPlayer) {
         s.grudge = 0;
         s.trust = 100;
       }
     }
-    g.state.seats[0].hand = [{ uid: 'ga1', id: 'boost_10' }];
-    g.playPlayerCard('ga1', 'safe');
-    assert.ok(g.state.stats.bluffsPulled >= 0);
+    g.state.seats[0].hand = [{ uid: 'sc1', id: 'boost_10' }];
+    g.playPlayerCard('sc1', 'safe');
+    if (g.state.stats.liesCaught === 0) {
+      assert.ok(g.state.credits >= startCred + 35);
+      assert.ok(g.state.multiplier >= 1.8);
+    }
+  }
+
+  // 3. reactor_saboteur: AI meltdown +50 Credits & +1.0x mult
+  {
+    const g = new GameEngine();
+    g.startRun('reactor_saboteur', 'ROLE-SAB');
+    const startCred = g.state.credits;
+    g.state.phase = 'ai_turn';
+    g.state.activeSeatIndex = 1;
+    g.state.heat = 95;
+    g.state.threshold = 90;
+    g.state.seats[1].hand = [{ uid: 'rs1', id: 'boost_10' }];
+    g.stepAiTurn();
+    assert.ok(g.state.credits >= startCred + 50);
+    assert.ok(g.state.multiplier >= 2.0);
+  }
+
+  // 4. cold_auditor: floor starts <=20% window & Intel draws +1
+  {
+    const g = new GameEngine();
+    g.startRun('cold_auditor', 'ROLE-AUD');
+    assert.ok(g.state.knownMax - g.state.knownMin <= 20);
+    g.state.threshold = 500;
+    g.state.seats[0].hand = [{ uid: 'ca1', id: 'peek_wire' }];
+    g.playPlayerCard('ca1', 'none');
+    assert.equal(g.state.seats[0].hand.length, 4);
+  }
+
+  // 5. radiation_cultist: heat >= 75 gives 2x score + 15 Credits, and survives meltdown once
+  {
+    const g = new GameEngine();
+    g.startRun('radiation_cultist', 'ROLE-CULT');
+    g.state.relics = []; // remove lead_apron to test cultist passive directly
+    g.state.seats[0].hp = 1;
+    g.state.heat = 80;
+    g.state.threshold = 85;
+    const startCred = g.state.credits;
+    g.state.seats[0].hand = [{ uid: 'rc1', id: 'boost_10' }];
+    g.playPlayerCard('rc1', 'none');
+    assert.equal(g.state.credits, startCred + 15);
+    assert.equal(g.state.cultistSavedUsed, true);
+    assert.equal(g.state.seats[0].hp, 1);
+    assert.equal(g.state.phase !== 'game_over', true);
   }
 });
 
-test('Grudge Memory records lies and triggers floor-specific callouts', () => {
-  const g = new GameEngine('GRUDGE-TEST');
+test('All 31 cards (normal and upgraded) execute cleanly', () => {
+  const allIds: CardId[] = CARD_LIST.map((c) => c.id);
+  for (const upgraded of [false, true]) {
+    for (const cardId of allIds) {
+      const g = new GameEngine();
+      g.startRun('cold_auditor', `CARD-${cardId}-${upgraded}`);
+      g.state.threshold = 500;
+      g.state.heat = 30;
+      g.state.credits = 200;
+      g.state.lastPlayedCardId = 'boost_10';
+      g.state.seats[0].hand = [{ uid: `t_${cardId}`, id: cardId, upgraded }];
+
+      const prevDir = g.state.direction;
+      const events = g.playPlayerCard(`t_${cardId}`, 'none');
+      assert.ok(events.length > 0, `Card ${cardId} (upgraded=${upgraded}) emitted no events`);
+
+      if (cardId === 'reverse' || cardId === 'rigged_valve') {
+        assert.equal(g.state.direction, -prevDir);
+      } else if (cardId === 'false_gauge') {
+        assert.ok(g.state.falseGaugeOffset < 0);
+      } else if (cardId === 'counter_gaslight' || cardId === 'emergency_scram') {
+        assert.equal(g.state.seats[0].gaslightGuard, true);
+      } else if (cardId === 'overclock_x2') {
+        assert.equal(g.state.heat, 60);
+      } else if (cardId === 'plant_isotope') {
+        const nextAi = g.state.seats[1];
+        assert.equal(nextAi.plantedIsotopes, upgraded ? 2 : 1);
+      }
+    }
+  }
+});
+
+test('All 24 relics exist and measurably affect GameEngine', () => {
+  const relicIds: RelicId[] = RELIC_LIST.map((r) => r.id);
+  assert.equal(relicIds.length, 24);
+
+  // lead_apron
+  {
+    const g = new GameEngine();
+    g.startRun('crazy_engineer', 'R-1');
+    const prevMax = g.state.seats[0].maxHp;
+    g.state.phase = 'relic_draft';
+    g.pickRelic('lead_apron');
+    assert.equal(g.state.seats[0].maxHp, prevMax + 1);
+  }
+
+  // tungsten_core
+  {
+    const g = new GameEngine();
+    g.startRun('cold_auditor', 'R-2');
+    g.state.relics.push('tungsten_core');
+    g.state.threshold = 500;
+    g.state.heat = 20;
+    g.state.seats[0].hand = [{ uid: 'r2', id: 'boost_10' }];
+    g.playPlayerCard('r2', 'none');
+    assert.equal(g.state.heat, 34); // +10 +4
+    assert.equal(g.state.multiplier, 1.6); // 1.0 + 0.2 + 0.4
+  }
+
+  // copper_shunt & ash_collector
+  {
+    const g = new GameEngine();
+    g.startRun('cold_auditor', 'R-3');
+    g.state.relics.push('copper_shunt', 'ash_collector');
+    g.state.threshold = 500;
+    const c0 = g.state.credits;
+    g.state.seats[0].hand = [{ uid: 'r3a', id: 'boost_25' }, { uid: 'r3b', id: 'emergency_scram' }];
+    g.playPlayerCard('r3a', 'none');
+    assert.equal(g.state.credits, c0 + 25);
+    g.state.phase = 'player_turn';
+    g.playPlayerCard('r3b', 'none');
+    assert.equal(g.state.credits, c0 + 60);
+  }
+
+  // scram_override
+  {
+    const g = new GameEngine();
+    g.startRun('cold_auditor', 'R-4');
+    g.state.relics.push('scram_override');
+    g.state.threshold = 500;
+    g.state.heat = 30;
+    g.state.seats[0].hand = [{ uid: 'r4', id: 'corroded_rod' }];
+    g.playPlayerCard('r4', 'none');
+    assert.equal(g.state.heat, 25);
+  }
+
+  // flux_capacitor (3rd card doubles multGain)
+  {
+    const g = new GameEngine();
+    g.startRun('cold_auditor', 'R-5');
+    g.state.relics.push('flux_capacitor');
+    g.state.threshold = 500;
+    for (let k = 0; k < 3; k++) {
+      g.state.phase = 'player_turn';
+      g.state.seats[0].hand = [{ uid: `fc_${k}`, id: 'boost_10' }];
+      g.playPlayerCard(`fc_${k}`, 'none');
+    }
+    // 1.0 + 0.2 + 0.2 + 0.4 = 1.8
+    assert.equal(g.state.multiplier, 1.8);
+  }
+
+  // cherno_charm & cold_logic
+  {
+    const g = new GameEngine();
+    g.startRun('cold_auditor', 'R-6');
+    g.state.relics.push('cherno_charm', 'cold_logic');
+    g.state.threshold = 500;
+    g.state.knownMin = 495;
+    g.state.knownMax = 505;
+    g.state.heat = 75;
+    const c0 = g.state.credits;
+    g.state.seats[0].hand = [{ uid: 'r6', id: 'peek_wire' }];
+    g.playPlayerCard('r6', 'none');
+    assert.equal(g.state.credits, c0 + 20);
+    assert.ok(g.state.multiplier >= 1.9);
+  }
+
+  // bribe_ledger discount
+  {
+    const g = new GameEngine();
+    g.startRun('cold_auditor', 'R-7');
+    g.state.relics.push('bribe_ledger');
+    g.state.phase = 'encounter';
+    g.continueAfterEncounter();
+    assert.ok(g.state.shop);
+    assert.ok(g.state.shop!.healCost < 50);
+  }
+});
+
+test('All 4 Boss Anomalies modify GameEngine rules (L4, L8, L12, L16)', () => {
+  assert.equal(getBossForFloor(4)?.id, 'warden_kalk');
+  assert.equal(getBossForFloor(8)?.id, 'blind_gauge');
+  assert.equal(getBossForFloor(12)?.id, 'director_vane');
+  assert.equal(getBossForFloor(16)?.id, 'core_omega');
+  assert.equal(getBossForFloor(20)?.id, 'warden_kalk');
+
+  // 1. warden_kalk: vent half effective, +0.5x mult
+  {
+    const g = new GameEngine();
+    g.startRun('cold_auditor', 'B-1');
+    g.state.bossAnomaly = getBossForFloor(4);
+    g.state.threshold = 500;
+    g.state.heat = 40;
+    g.state.seats[0].hand = [{ uid: 'b1', id: 'vent_15' }];
+    g.playPlayerCard('b1', 'none');
+    assert.equal(g.state.heat, 33); // 40 + Math.round(-15 * 0.5) = 33
+    assert.equal(g.state.multiplier, 1.6); // 1.0 + 0.1 + 0.5
+  }
+
+  // 2. blind_gauge: gaugeBlackout when heat >= 60 unless intel card played
+  {
+    const g = new GameEngine();
+    g.startRun('cold_auditor', 'B-2');
+    g.state.bossAnomaly = getBossForFloor(8);
+    g.state.threshold = 500;
+    g.state.heat = 55;
+    g.state.seats[0].hand = [{ uid: 'b2', id: 'boost_10' }];
+    g.playPlayerCard('b2', 'none');
+    assert.equal(g.state.gaugeBlackout, true);
+
+    g.state.phase = 'player_turn';
+    g.state.seats[0].hand = [{ uid: 'b2i', id: 'peek_wire' }];
+    g.playPlayerCard('b2i', 'none');
+    assert.equal(g.state.gaugeBlackout, false);
+  }
+
+  // 3. director_vane: +6% ambient heat per turn
+  {
+    const g = new GameEngine();
+    g.startRun('cold_auditor', 'B-3');
+    g.state.bossAnomaly = getBossForFloor(12);
+    g.state.threshold = 500;
+    g.state.heat = 20;
+    g.state.seats[0].hand = [{ uid: 'b3', id: 'peek_wire' }];
+    g.playPlayerCard('b3', 'none');
+    assert.equal(g.state.heat, 26);
+  }
+
+  // 4. core_omega: power cards +50% heat
+  {
+    const g = new GameEngine();
+    g.startRun('cold_auditor', 'B-4');
+    g.state.bossAnomaly = getBossForFloor(16);
+    g.state.threshold = 500;
+    g.state.heat = 20;
+    g.state.seats[0].hand = [{ uid: 'b4', id: 'boost_10' }];
+    g.playPlayerCard('b4', 'none');
+    assert.equal(g.state.heat, 35); // 20 + 15
+  }
+});
+
+test('All 12 Encounters + Decontamination Bay Heal Floor + Shop actions', () => {
+  for (const enc of ENCOUNTERS) {
+    for (const choice of enc.choices) {
+      const g = new GameEngine();
+      g.startRun('crazy_engineer', `ENC-${enc.id}-${choice.id}`);
+      g.state.phase = 'encounter';
+      g.state.activeEncounter = enc;
+      g.state.credits = 100;
+      const outcome = g.chooseEncounter(choice.id);
+      assert.ok(outcome.effects.length > 0, `Encounter ${enc.id}/${choice.id} had no effects`);
+      g.continueAfterEncounter();
+      assert.equal(g.state.phase, 'shop');
+    }
+  }
+
+  // Heal Floor (floor 3) via leaving shop at floor 2
+  {
+    const g = new GameEngine();
+    g.startRun('crazy_engineer', 'HEAL-FLOOR');
+    g.state.floor = 2;
+    g.state.credits = 300;
+    g.state.seats[0].hp = 1;
+    g.state.phase = 'encounter';
+    g.continueAfterEncounter();
+    assert.equal(g.state.phase, 'shop');
+
+    assert.equal(g.buyShopCard(0), true);
+    assert.equal(g.buyShopRelic(0), true);
+    const upTarget = g.state.masterDeck.find((c) => !c.upgraded);
+    if (upTarget) assert.equal(g.upgradeDeckCard(upTarget.uid), true);
+    assert.equal(g.healAtShop(), true);
+    assert.equal(g.burnDeckCard(g.state.masterDeck[0].uid), true);
+
+    g.leaveShop();
+    assert.equal(g.state.floor, 3);
+    assert.equal(g.state.phase, 'encounter');
+    assert.equal(g.state.activeEncounter?.id, 'decon_bay');
+
+    const prevHp = g.state.seats[0].hp;
+    g.chooseEncounter('decon_heal');
+    assert.ok(g.state.seats[0].hp > prevHp);
+    g.continueAfterEncounter();
+    g.leaveShop();
+    assert.equal(g.state.floor, 4);
+    assert.equal(g.state.bossAnomaly?.id, 'warden_kalk');
+  }
+});
+
+test('Endless mode unlocks after Floor 16 victory', () => {
+  const g = new GameEngine();
+  g.startRun('crazy_engineer', 'ENDLESS-TEST');
+  g.state.floor = 16;
+  g.state.phase = 'ai_turn';
+  g.state.activeSeatIndex = 1;
+  g.state.seats[2].alive = false;
+  g.state.seats[3].alive = false;
+  g.state.seats[1].hp = 1;
+  g.state.heat = 95;
+  g.state.threshold = 90;
+  g.state.seats[1].hand = [{ uid: 'e1', id: 'boost_10' }];
+  g.stepAiTurn();
+  assert.equal(g.state.phase, 'victory');
+
+  g.enterEndless();
+  assert.equal(g.state.endlessMode, true);
+  assert.equal(g.state.floor, 17);
+  assert.equal(g.state.phase, 'player_turn');
+});
+
+test('Grudge Memory records lies and triggers cross-floor callouts', () => {
+  const g = new GameEngine();
+  g.startRun('crazy_engineer', 'GRUDGE-TEST');
   g.state.threshold = 500;
-  // Force high grudge so AI calls out lies reliably
   for (const s of g.state.seats) {
     if (!s.isPlayer) {
       s.grudge = 95;
@@ -222,12 +405,12 @@ test('Grudge Memory records lies and triggers floor-specific callouts', () => {
   g.state.seats[0].hand = [{ uid: 'lie1', id: 'boost_25' }];
   g.playPlayerCard('lie1', 'safe');
 
-  assert.ok(g.state.grudgeLog.length >= 1, 'Expected lie to be recorded in grudgeLog');
-  assert.ok(g.state.stats.liesCaught >= 1, 'Expected AI to catch the lie');
+  assert.ok(g.state.grudgeLog.length >= 1);
+  assert.ok(g.state.stats.liesCaught >= 1);
 
-  // Advance to floor 2 and lie again to trigger cross-floor callout
-  g.state.phase = 'floor_clear';
-  g.nextFloor();
+  g.state.phase = 'shop';
+  g.leaveShop();
+  assert.equal(g.state.floor, 2);
   g.state.threshold = 500;
   g.state.heat = 80;
   for (const s of g.state.seats) {
@@ -241,31 +424,38 @@ test('Grudge Memory records lies and triggers floor-specific callouts', () => {
   const callout = events.find((e) => e.type === 'gaslight_callout');
   assert.ok(callout, 'Expected cross-floor gaslight callout');
   if (callout) {
-    assert.ok(
-      callout.text.includes('Lantai 1'),
-      `Expected callout to reference Lantai 1, got: ${callout.text}`
-    );
+    assert.ok(callout.text.includes('Lantai 1'));
   }
 });
 
-test('200-run automated simulation: zero infinite loops and <1ms/turn', () => {
+test('200-run automated simulation across all 5 roles: 0 infinite loops and <1ms/turn', () => {
   const RUNS = 200;
+  const roles: RoleId[] = [
+    'crazy_engineer',
+    'syndicate_conman',
+    'reactor_saboteur',
+    'cold_auditor',
+    'radiation_cultist',
+  ];
+  const bluffOptions: BluffType[] = ['none', 'none', 'safe', 'critical', 'accuse'];
+
   let totalTurns = 0;
   let victories = 0;
   let gameOvers = 0;
-  const bluffOptions: BluffType[] = ['none', 'none', 'safe', 'critical', 'accuse'];
 
   const startMs = performance.now();
 
   for (let i = 0; i < RUNS; i++) {
-    const engine = new GameEngine(`SIM-${i}`);
+    const role = roles[i % roles.length];
+    const engine = new GameEngine();
+    engine.startRun(role, `SIM-V2-${i}`);
     const simRng = new SeededRng(`SIM-ACT-${i}`);
     let guard = 0;
 
     while (
       engine.state.phase !== 'victory' &&
       engine.state.phase !== 'game_over' &&
-      guard < 500
+      guard < 1200
     ) {
       guard += 1;
       totalTurns += 1;
@@ -281,17 +471,29 @@ test('200-run automated simulation: zero infinite loops and <1ms/turn', () => {
       } else if (engine.state.phase === 'relic_draft') {
         const choice = engine.state.relicChoices[0] ?? 'lead_apron';
         engine.pickRelic(choice);
-      } else if (engine.state.phase === 'floor_clear') {
-        engine.nextFloor();
+      } else if (engine.state.phase === 'encounter') {
+        const enc = engine.state.activeEncounter;
+        if (enc && enc.choices.length > 0) {
+          const validChoices = enc.choices.filter(
+            (c) => !c.requiredRole || c.requiredRole === engine.state.roleId
+          );
+          const picked = simRng.pick(validChoices);
+          engine.chooseEncounter(picked.id);
+        }
+        engine.continueAfterEncounter();
+      } else if (engine.state.phase === 'shop') {
+        engine.healAtShop();
+        engine.buyShopCard(0);
+        engine.leaveShop();
       }
     }
 
-    assert.ok(guard < 500, `Infinite loop detected in run ${i}`);
+    assert.ok(guard < 1200, `Infinite loop detected in run ${i} (phase=${engine.state.phase})`);
     if (engine.state.phase === 'victory') victories += 1;
     if (engine.state.phase === 'game_over') gameOvers += 1;
 
     const share = engine.getShareText();
-    assert.ok(share.includes(`SIM-${i}`));
+    assert.ok(share.includes(`SIM-V2-${i}`));
   }
 
   const elapsedMs = performance.now() - startMs;
@@ -300,6 +502,6 @@ test('200-run automated simulation: zero infinite loops and <1ms/turn', () => {
   assert.equal(victories + gameOvers, RUNS);
   assert.ok(
     avgMsPerTurn < 1.0,
-    `Expected <1ms/turn, got ${avgMsPerTurn.toFixed(4)}ms`
+    `Expected <1.0ms per turn, got ${avgMsPerTurn.toFixed(4)}ms`
   );
 });

@@ -1,6 +1,7 @@
 import './style.css';
 import { CARDS } from './cards';
 import { RELICS } from './relics';
+import { ROLE_LIST, ROLES } from './roles';
 import { GameEngine } from './game';
 import { SoundEngine } from './audio';
 import { ReactorCanvas } from './reactorCanvas';
@@ -8,10 +9,12 @@ import { renderPortraitSvg } from './portraits';
 import { getRandomSeed, getTodaySeed } from './rng';
 import type {
   BluffType,
+  CardCategory,
+  CardInstance,
   GameEvent,
-  GamePhase,
   GameState,
   RelicId,
+  RoleId,
   Seat,
   TellState,
 } from './types';
@@ -27,12 +30,23 @@ const TELL_LABELS: Record<TellState, string> = {
   fried: 'HANGUS',
 };
 
-const BLUFF_OPTIONS: Array<{ id: BluffType; label: string; hint: string }> = [
-  { id: 'none', label: 'DIAM', hint: 'Main tanpa bicara' },
-  { id: 'safe', label: 'AMAN BRO', hint: 'Klaim reaktor masih aman' },
-  { id: 'critical', label: 'KRITIS!', hint: 'Gertak bahwa reaktor hampir meledak' },
-  { id: 'accuse', label: 'TUDUH!', hint: 'Tuduh AI terakhir berbohong' },
+const CATEGORY_LABELS: Record<CardCategory, string> = {
+  power: 'PWR',
+  math: 'MATH',
+  intel: 'INTL',
+  sabotage: 'SABO',
+  cult: 'CULT',
+  curse: 'CURSE',
+};
+
+const BLUFF_OPTIONS: Array<{ id: BluffType; label: string; key: string; hint: string }> = [
+  { id: 'none', label: 'DIAM', key: 'Q', hint: 'Main tanpa bicara [Q]' },
+  { id: 'safe', label: 'AMAN BRO', key: 'W', hint: 'Klaim reaktor masih aman [W]' },
+  { id: 'critical', label: 'KRITIS!', key: 'E', hint: 'Gertak reaktor hampir meledak [E]' },
+  { id: 'accuse', label: 'TUDUH!', key: 'T', hint: 'Tuduh AI terakhir berbohong [T]' },
 ];
+
+type ShopMode = 'browse' | 'upgrade' | 'burn';
 
 class LiarsReactorApp {
   private readonly root: HTMLElement;
@@ -50,8 +64,11 @@ class LiarsReactorApp {
   private gaslightSeatId: string | null = null;
   private gaslightTimerId: number | null = null;
   private copiedTimerId: number | null = null;
+
   private tableMounted = false;
   private showTitle = true;
+  private showDeckModal = false;
+  private shopMode: ShopMode = 'browse';
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -73,17 +90,54 @@ class LiarsReactorApp {
       }
 
       const key = e.key.toLowerCase();
-      if (this.showTitle) return;
 
-      const phase = this.state.phase;
-
-      if (key === 'm') {
+      if (key === 'm' && !this.showTitle) {
         this.toggleMute();
         return;
       }
 
-      if (phase === 'player_turn') {
+      if (key === 'escape') {
+        if (this.showDeckModal) {
+          this.showDeckModal = false;
+          this.updateModalLayer();
+          return;
+        }
+        if (this.state.phase === 'shop' && this.shopMode !== 'browse') {
+          this.shopMode = 'browse';
+          this.updateModalLayer();
+          return;
+        }
+      }
+
+      if (this.showTitle) return;
+
+      const phase = this.state.phase;
+
+      if (
+        key === 'd' &&
+        (phase === 'player_turn' || phase === 'ai_turn' || phase === 'shop' || phase === 'encounter')
+      ) {
+        e.preventDefault();
+        this.showDeckModal = !this.showDeckModal;
+        this.updateModalLayer();
+        return;
+      }
+
+      if (this.showDeckModal) return;
+
+      if (phase === 'role_select') {
         if (key >= '1' && key <= '5') {
+          const role = ROLE_LIST[Number(key) - 1];
+          if (role) {
+            e.preventDefault();
+            this.startRunWithRole(role.id);
+          }
+        }
+        return;
+      }
+
+      if (phase === 'player_turn') {
+        if (key >= '1' && key <= '9') {
           const idx = Number(key) - 1;
           const player = this.getPlayerSeat();
           const card = player?.hand[idx];
@@ -111,10 +165,27 @@ class LiarsReactorApp {
         return;
       }
 
+      if (phase === 'encounter') {
+        if (this.state.encounterOutcome) {
+          if (key === 'enter' || key === ' ') {
+            e.preventDefault();
+            this.handleContinueAfterEncounter();
+          }
+        } else if (this.state.activeEncounter && key >= '1' && key <= '3') {
+          const visible = this.getVisibleEncounterChoices();
+          const picked = visible[Number(key) - 1];
+          if (picked) {
+            e.preventDefault();
+            this.handleChooseEncounter(picked.id);
+          }
+        }
+        return;
+      }
+
       if (phase === 'game_over' || phase === 'victory') {
         if (key === 'r') {
           e.preventDefault();
-          this.startNewRun(getRandomSeed(), false);
+          this.openRoleSelect(getRandomSeed(), false);
         }
       }
     });
@@ -140,26 +211,42 @@ class LiarsReactorApp {
     return this.state.seats.find((s) => s.isPlayer);
   }
 
-  private startNewRun(seed: string, isDaily: boolean): void {
-    this.sound.unlock();
-    this.clearAiTimer();
-    this.runGeneration += 1;
-    this.showTitle = false;
-    this.selectedBluff = 'none';
-    this.gaslightSeatId = null;
-    this.lastMultiplier = 1;
-
-    this.engine.startRun(seed, isDaily);
-    this.render();
-    this.syncAudioAndCanvas([]);
-    this.scheduleAiIfNeeded();
-  }
-
   private openTitleScreen(): void {
     this.clearAiTimer();
     this.runGeneration += 1;
     this.showTitle = true;
+    this.showDeckModal = false;
+    this.shopMode = 'browse';
     this.render();
+  }
+
+  private openRoleSelect(seed: string, isDaily: boolean): void {
+    this.sound.unlock();
+    this.clearAiTimer();
+    this.runGeneration += 1;
+    this.showTitle = false;
+    this.showDeckModal = false;
+    this.shopMode = 'browse';
+    this.engine.openRoleSelect(seed, isDaily);
+    this.render();
+  }
+
+  private startRunWithRole(roleId: RoleId): void {
+    this.sound.unlock();
+    this.clearAiTimer();
+    this.runGeneration += 1;
+    this.showTitle = false;
+    this.showDeckModal = false;
+    this.shopMode = 'browse';
+    this.selectedBluff = 'none';
+    this.gaslightSeatId = null;
+    this.lastMultiplier = 1;
+
+    this.engine.startRun(roleId, this.state.seed, this.state.isDaily);
+    this.sound.playRelic();
+    this.render();
+    this.syncAudioAndCanvas([]);
+    this.scheduleAiIfNeeded();
   }
 
   private toggleMute(): void {
@@ -214,13 +301,88 @@ class LiarsReactorApp {
 
     const events = this.engine.pickRelic(relicId);
     this.sound.playRelic();
+    this.selectedBluff = 'none';
+    this.shopMode = 'browse';
 
-    const phaseAfter: GamePhase = this.engine.state.phase;
-    if (phaseAfter === 'floor_clear') {
-      const nextEvents = this.engine.nextFloor();
-      events.push(...nextEvents);
+    this.render();
+    this.processEvents(events);
+    this.syncAudioAndCanvas(events);
+    this.scheduleAiIfNeeded();
+  }
+
+  private handleChooseEncounter(choiceId: string): void {
+    if (this.state.phase !== 'encounter' || this.state.encounterOutcome) return;
+    this.sound.unlock();
+    this.engine.chooseEncounter(choiceId);
+    this.sound.playCard('intel');
+    this.render();
+    this.syncAudioAndCanvas([]);
+  }
+
+  private handleContinueAfterEncounter(): void {
+    if (this.state.phase !== 'encounter') return;
+    this.sound.unlock();
+    this.engine.continueAfterEncounter();
+    this.shopMode = 'browse';
+    this.sound.playCard('math');
+    this.render();
+    this.syncAudioAndCanvas([]);
+    this.scheduleAiIfNeeded();
+  }
+
+  private handleBuyShopCard(index: number): void {
+    if (this.state.phase !== 'shop') return;
+    this.sound.unlock();
+    if (this.engine.buyShopCard(index)) {
+      this.sound.playRelic();
+      this.render();
     }
+  }
 
+  private handleBuyShopRelic(index: number): void {
+    if (this.state.phase !== 'shop') return;
+    this.sound.unlock();
+    if (this.engine.buyShopRelic(index)) {
+      this.sound.playRelic();
+      this.render();
+    }
+  }
+
+  private handleUpgradeCard(uid: string): void {
+    if (this.state.phase !== 'shop') return;
+    this.sound.unlock();
+    if (this.engine.upgradeDeckCard(uid)) {
+      this.sound.playMultiplier(4);
+      this.shopMode = 'browse';
+      this.render();
+    }
+  }
+
+  private handleBurnCard(uid: string): void {
+    if (this.state.phase !== 'shop') return;
+    this.sound.unlock();
+    if (this.engine.burnDeckCard(uid)) {
+      this.sound.playVent();
+      this.shopMode = 'browse';
+      this.render();
+    }
+  }
+
+  private handleHealAtShop(): void {
+    if (this.state.phase !== 'shop') return;
+    this.sound.unlock();
+    if (this.engine.healAtShop()) {
+      this.sound.playRelic();
+      this.render();
+    }
+  }
+
+  private handleLeaveShop(): void {
+    if (this.state.phase !== 'shop') return;
+    this.sound.unlock();
+    this.shopMode = 'browse';
+    this.showDeckModal = false;
+    const events = this.engine.leaveShop();
     this.selectedBluff = 'none';
     this.render();
     this.processEvents(events);
@@ -228,11 +390,12 @@ class LiarsReactorApp {
     this.scheduleAiIfNeeded();
   }
 
-  private handleNextFloor(): void {
-    if (this.state.phase !== 'floor_clear') return;
+  private handleEnterEndless(): void {
+    if (this.state.phase !== 'victory') return;
     this.sound.unlock();
-    const events = this.engine.nextFloor();
+    const events = this.engine.enterEndless();
     this.selectedBluff = 'none';
+    this.sound.playMultiplier(6);
     this.render();
     this.processEvents(events);
     this.syncAudioAndCanvas(events);
@@ -248,7 +411,7 @@ class LiarsReactorApp {
         case 'card_played': {
           const cardId = this.state.lastPlayedCardId;
           const cat = cardId ? CARDS[cardId]?.category ?? 'power' : 'power';
-          if (cardId === 'vent_15') {
+          if (cardId === 'vent_15' || cardId === 'thermal_vent_heavy' || cardId === 'emergency_scram') {
             this.sound.playVent();
           } else {
             this.sound.playCard(cat);
@@ -257,7 +420,7 @@ class LiarsReactorApp {
           if (ev.deltaHeat !== undefined && ev.deltaHeat !== 0) {
             const sign = ev.deltaHeat > 0 ? '+' : '';
             const color = ev.deltaHeat > 0 ? '#ffb000' : '#39ff14';
-            this.reactorCanvas?.triggerPulse(`${sign}${ev.deltaHeat}%`, color, ev.dramatic ? 0.9 : 0.5);
+            this.reactorCanvas?.triggerPulse(`${sign}${ev.deltaHeat}%`, color, ev.dramatic ? 0.95 : 0.55);
             if (ev.deltaHeat >= 20) shookLight = true;
           } else if (ev.multiplier && ev.multiplier > this.lastMultiplier) {
             this.reactorCanvas?.triggerPulse(`×${ev.multiplier.toFixed(1)}`, '#39ff14', 0.85);
@@ -297,6 +460,13 @@ class LiarsReactorApp {
         case 'countered': {
           this.sound.playGaslight();
           this.reactorCanvas?.triggerPulse('BLOCKED!', '#ff2a2a', 0.7);
+          shookLight = true;
+          break;
+        }
+
+        case 'boss_rule': {
+          this.sound.playGaslight();
+          this.reactorCanvas?.triggerPulse('ANOMALY!', '#ff2a2a', 0.9);
           shookLight = true;
           break;
         }
@@ -349,7 +519,7 @@ class LiarsReactorApp {
     const activePlay = s.phase === 'player_turn' || s.phase === 'ai_turn';
     const estThreshold = Math.max(60, Math.round((s.knownMin + s.knownMax) / 2));
     const heatRatio = Math.min(1.2, s.heat / estThreshold);
-    const critical = s.heat >= s.knownMin - 10 || heatRatio >= 0.78;
+    const critical = s.heat >= s.knownMin - 10 || heatRatio >= 0.78 || s.gaugeBlackout;
 
     this.sound.updateGeiger(Math.min(1, Math.max(0, heatRatio)), activePlay);
     this.reactorCanvas?.updateState(s.heat, estThreshold, s.multiplier, critical);
@@ -394,11 +564,19 @@ class LiarsReactorApp {
       return;
     }
 
+    if (this.state.phase === 'role_select') {
+      this.destroyCanvas();
+      this.sound.updateGeiger(0, false);
+      this.renderRoleSelectScreen();
+      return;
+    }
+
     if (!this.tableMounted) {
       this.mountTableShell();
     }
 
     this.updateHud();
+    this.updateBossBanner();
     this.updateAiSeats();
     this.updateTelemetryAndTicker();
     this.updatePlayerConsole();
@@ -409,7 +587,7 @@ class LiarsReactorApp {
     const todaySeed = getTodaySeed();
     this.root.innerHTML = `
       <main class="title-screen">
-        <section class="title-panel" aria-label="Liar's Reactor Title">
+        <section class="title-panel steel-plate" aria-label="Liar's Reactor Title">
           <div class="hazard-bar"></div>
           <div class="title-body">
             <div class="title-eyebrow">
@@ -428,23 +606,25 @@ class LiarsReactorApp {
                 </svg>
               </div>
               <div>
-                <h1 class="title-heading">LIAR'S REACTOR</h1>
-                <p class="title-sub">Nuclear Bluff Roguelike • Vengeful Syndicate AIs</p>
+                <h1 class="title-heading">
+                  LIAR'S REACTOR<span class="title-version-tag">v2.0</span>
+                </h1>
+                <p class="title-sub">Nuclear Bluff Roguelike • Text-RPG Encounters • 9 Syndicate Rivals</p>
               </div>
             </div>
 
             <ol class="title-rules">
               <li>
                 <span class="rule-num">01</span>
-                <span><strong>Ambang ledak rahasia:</strong> Mainkan kartu untuk mendongkrak <strong>Multiplier</strong>, mengintip kabel, atau melempar bom panas ke kursi lawan.</span>
+                <span><strong>Pilih 1 dari 5 Operator Role:</strong> Insinyur Gila, Penipu Sindikat, Saboteur, Auditor Dingin, atau Kultis Radiasi — masing-masing punya dek awal, relik, &amp; pasif perusak matematika.</span>
               </li>
               <li>
                 <span class="rule-num">02</span>
-                <span><strong>Gertak 3 AI Sindikat:</strong> Pilih <strong>AMAN BRO</strong>, <strong>KRITIS!</strong>, atau <strong>TUDUH!</strong> sebelum main kartu — hati-hati, AI mengingat dendam kebohonganmu!</span>
+                <span><strong>Gertak 9 Rival Sindikat:</strong> Mainkan kartu sambil melempar gertakan (<strong>AMAN BRO</strong> / <strong>KRITIS!</strong> / <strong>TUDUH!</strong>). AI mengingat dendam kebohonganmu lintas lantai.</span>
               </li>
               <li>
                 <span class="rule-num">03</span>
-                <span><strong>Bertahan 5 Lantai:</strong> Kumpulkan <strong>Relic</strong> perusak matematika tiap lantai. Satu salah langkah = <strong>MELTDOWN</strong>.</span>
+                <span><strong>16 Sektor, Lantai Heal &amp; Pasar Gelap:</strong> Pulihkan diri di <strong>Decontamination Bay</strong> sebelum 4 Boss Anomali, upgrade kartu <strong>+</strong> atau bakar Kutukan, lalu tembus <strong>ENDLESS OVERDRIVE</strong>.</span>
               </li>
             </ol>
 
@@ -464,7 +644,7 @@ class LiarsReactorApp {
                 class="seed-input"
                 type="text"
                 maxlength="24"
-                placeholder="MISAL: CHERNOBYL-99"
+                placeholder="MISAL: PRIPYAT-86"
                 autocomplete="off"
                 spellcheck="false"
               />
@@ -477,21 +657,17 @@ class LiarsReactorApp {
     `;
 
     this.root.querySelector('#btn-play-run')?.addEventListener('click', () => {
-      this.startNewRun(getRandomSeed(), false);
+      this.openRoleSelect(getRandomSeed(), false);
     });
 
     this.root.querySelector('#btn-daily-run')?.addEventListener('click', () => {
-      this.startNewRun(getTodaySeed(), true);
+      this.openRoleSelect(getTodaySeed(), true);
     });
 
     const input = this.root.querySelector<HTMLInputElement>('#custom-seed-input');
     const loadCustom = () => {
       const val = input?.value.trim().toUpperCase();
-      if (val) {
-        this.startNewRun(val, false);
-      } else {
-        this.startNewRun(getRandomSeed(), false);
-      }
+      this.openRoleSelect(val || getRandomSeed(), false);
     };
     this.root.querySelector('#btn-custom-run')?.addEventListener('click', loadCustom);
     input?.addEventListener('keydown', (e) => {
@@ -499,20 +675,101 @@ class LiarsReactorApp {
     });
   }
 
+  private renderRoleSelectScreen(): void {
+    const s = this.state;
+    const cardsHtml = ROLE_LIST.map((role, idx) => {
+      const startRelic = RELICS[role.startingRelic];
+      const sigCardsHtml = role.signatureCards
+        .map((cid) => `<span class="role-chip">${escapeHtml(CARDS[cid].name)}</span>`)
+        .join('');
+
+      return `
+        <button
+          type="button"
+          class="role-card steel-plate"
+          data-role-id="${role.id}"
+          style="--role-accent: ${role.accentColor}"
+        >
+          <div class="role-card-top">
+            <span class="role-archetype">${escapeHtml(role.archetype)}</span>
+            <span class="role-hotkey">[${idx + 1}]</span>
+          </div>
+
+          <h2 class="role-name">${escapeHtml(role.name)}</h2>
+          <p class="role-tagline">“${escapeHtml(role.tagline)}”</p>
+
+          <div class="role-stats-row">
+            <span class="role-stat-pill hp">♥ ${role.startingHp} HP</span>
+            <span class="role-stat-pill cr">₵ ${role.startingCredits}</span>
+          </div>
+
+          <div class="role-passive-box">
+            <span class="role-passive-name">PASIF: ${escapeHtml(role.passiveName)}</span>
+            <span class="role-passive-desc">${escapeHtml(role.passiveDesc)}</span>
+          </div>
+
+          <div class="role-loadout">
+            <span class="role-loadout-label">RELIK &amp; KARTU KHAS</span>
+            <div class="role-chips">
+              <span class="role-chip relic" title="${escapeAttr(startRelic.description)}">★ ${escapeHtml(startRelic.name)}</span>
+              ${sigCardsHtml}
+            </div>
+          </div>
+
+          <div class="role-cta">DEPLOY OPERATOR ▶</div>
+        </button>
+      `;
+    }).join('');
+
+    this.root.innerHTML = `
+      <main class="role-select-screen">
+        <header class="role-select-header steel-plate">
+          <div>
+            <h1 class="role-select-title">PILIH OPERATOR REAKTOR</h1>
+            <p class="role-select-sub">
+              SEED: <strong>${escapeHtml(s.seed)}</strong>${s.isDaily ? ' (DAILY)' : ''} • Tekan [1–5] atau klik untuk langsung turun ke Sektor 1.
+            </p>
+          </div>
+          <button type="button" class="btn btn-sm" id="btn-role-back">← KEMBALI</button>
+        </header>
+
+        <section class="role-grid" aria-label="Pilih Role Operator">
+          ${cardsHtml}
+        </section>
+      </main>
+    `;
+
+    this.root.querySelector('#btn-role-back')?.addEventListener('click', () => {
+      this.openTitleScreen();
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('.role-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rid = btn.dataset.roleId as RoleId | undefined;
+        if (rid) this.startRunWithRole(rid);
+      });
+    });
+  }
+
   private mountTableShell(): void {
     this.root.innerHTML = `
       <div class="flash-overlay" id="flash-overlay"></div>
       <div class="table-shell">
-        <header class="top-hud" id="top-hud"></header>
+        <header class="top-hud steel-plate" id="top-hud"></header>
+        <div id="boss-banner-slot"></div>
         <section class="ai-row" id="ai-row" aria-label="Syndicate AI Seats"></section>
         <main class="center-bay">
-          <aside class="telemetry-panel" id="telemetry-panel"></aside>
+          <aside class="telemetry-panel steel-plate" id="telemetry-panel"></aside>
           <section class="reactor-stage" id="reactor-stage">
-            <span class="reactor-corner-tag">CORE // RBMK-X</span>
+            <span class="reactor-corner-tag" id="reactor-corner-tag">CORE // RBMK-X</span>
             <span class="reactor-spoof-tag" id="spoof-tag" hidden>GAUGE SPOOFED</span>
+            <div class="reactor-blackout-mask" id="blackout-mask" hidden>
+              <span class="bo-val">??%</span>
+              <span class="bo-sub">SIGNAL BLACKOUT</span>
+            </div>
             <canvas id="reactor-canvas"></canvas>
           </section>
-          <aside class="ticker-panel">
+          <aside class="ticker-panel steel-plate">
             <div class="panel-title">
               <span>EVENT LOG</span>
               <span id="turn-counter">T-0</span>
@@ -520,7 +777,7 @@ class LiarsReactorApp {
             <div class="ticker-list" id="ticker-list"></div>
           </aside>
         </main>
-        <footer class="player-console" id="player-console"></footer>
+        <footer class="player-console steel-plate" id="player-console"></footer>
       </div>
       <div id="modal-layer"></div>
     `;
@@ -538,6 +795,7 @@ class LiarsReactorApp {
     if (!hud) return;
 
     const s = this.state;
+    const role = ROLES[s.roleId];
     const relicsHtml =
       s.relics.length > 0
         ? s.relics
@@ -548,16 +806,24 @@ class LiarsReactorApp {
             .join('')
         : '<span class="relic-empty">NO RELICS</span>';
 
+    const floorPill = s.endlessMode
+      ? `<div class="hud-pill hud-endless-badge"><span class="hud-label">ENDLESS</span><span class="hud-val">L-${s.floor}</span></div>`
+      : `<div class="hud-pill"><span class="hud-label">SEKTOR</span><span class="hud-val amber">${s.floor}/${s.maxFloors}</span></div>`;
+
     hud.innerHTML = `
       <div class="hud-group">
-        <div class="hud-pill">
-          <span class="hud-label">FLOOR</span>
-          <span class="hud-val amber">${s.floor}/${s.maxFloors}</span>
+        ${floorPill}
+        <div
+          class="hud-pill hud-role-badge"
+          style="--role-accent: ${role.accentColor}"
+          title="${escapeAttr(`${role.name} — ${role.passiveName}: ${role.passiveDesc}`)}"
+        >
+          <span>${escapeHtml(role.name)}</span>
         </div>
-        <button type="button" class="hud-pill hud-seed" id="btn-copy-seed" title="Klik untuk salin seed">
-          <span class="hud-label">${s.isDaily ? 'DAILY' : 'SEED'}</span>
-          <span class="hud-val">${escapeHtml(s.seed)}</span>
-        </button>
+        <div class="hud-pill hud-credits" title="Credits Pasar Gelap">
+          <span class="hud-label">₵</span>
+          <span class="hud-val gold">${s.credits}</span>
+        </div>
         <div class="hud-pill">
           <span class="hud-label">SCORE</span>
           <span class="hud-val tritium">${s.score.toLocaleString('en-US')}</span>
@@ -566,25 +832,36 @@ class LiarsReactorApp {
           <span class="hud-label">MULT</span>
           <span class="hud-val">×${s.multiplier.toFixed(1)}</span>
         </div>
+        <button type="button" class="hud-pill hud-seed" id="btn-copy-seed" title="Klik untuk salin seed">
+          <span class="hud-label">${s.isDaily ? 'DAILY' : 'SEED'}</span>
+          <span class="hud-val">${escapeHtml(s.seed)}</span>
+        </button>
       </div>
 
       <div class="hud-group">
         <div class="relic-strip" aria-label="Active Relics">${relicsHtml}</div>
+        <button type="button" class="btn btn-sm" id="btn-deck-view" title="Lihat Master Deck [D]">
+          🃏 DEK (${s.masterDeck.length}) [D]
+        </button>
         <button type="button" class="btn btn-sm" id="btn-mute" title="Toggle Audio [M]">
-          ${this.sound.muted ? '🔇 MUTE' : '🔊 SFX'}
+          ${this.sound.muted ? '🔇' : '🔊'}
         </button>
-        <button type="button" class="btn btn-sm" id="btn-restart" title="Mulai Run Baru">
-          ↻ RESTART
+        <button type="button" class="btn btn-sm" id="btn-restart" title="Mulai Run Baru (Pilih Role)">
+          ↻ NEW
         </button>
-        <button type="button" class="btn btn-sm" id="btn-menu" title="Kembali ke Title Screen / Ganti Seed">
-          ☰ MENU
+        <button type="button" class="btn btn-sm" id="btn-menu" title="Kembali ke Title Screen">
+          ☰
         </button>
       </div>
     `;
 
+    hud.querySelector('#btn-deck-view')?.addEventListener('click', () => {
+      this.showDeckModal = !this.showDeckModal;
+      this.updateModalLayer();
+    });
     hud.querySelector('#btn-mute')?.addEventListener('click', () => this.toggleMute());
     hud.querySelector('#btn-restart')?.addEventListener('click', () => {
-      this.startNewRun(getRandomSeed(), false);
+      this.openRoleSelect(getRandomSeed(), false);
     });
     hud.querySelector('#btn-menu')?.addEventListener('click', () => {
       this.openTitleScreen();
@@ -601,10 +878,35 @@ class LiarsReactorApp {
     });
   }
 
+  private updateBossBanner(): void {
+    const slot = this.root.querySelector('#boss-banner-slot');
+    const stage = this.root.querySelector('#reactor-stage');
+    const cornerTag = this.root.querySelector('#reactor-corner-tag');
+    if (!slot) return;
+
+    const boss = this.state.bossAnomaly;
+    stage?.classList.toggle('boss-active', Boolean(boss));
+
+    if (!boss) {
+      slot.innerHTML = '';
+      if (cornerTag) cornerTag.textContent = 'CORE // RBMK-X';
+      return;
+    }
+
+    if (cornerTag) cornerTag.textContent = `ANOMALY // ${boss.name}`;
+    slot.innerHTML = `
+      <div class="boss-banner" role="alert" title="${escapeAttr(`${boss.name} — ${boss.ruleDesc}`)}">
+        <span class="boss-banner-tag">☢ BOSS ANOMALY</span>
+        <span class="boss-banner-name">${escapeHtml(boss.name)}</span>
+        <span class="boss-banner-rule"><strong>${escapeHtml(boss.ruleTitle)}:</strong> ${escapeHtml(boss.ruleDesc)}</span>
+      </div>
+    `;
+  }
+
   private updateMuteButton(): void {
     const btn = this.root.querySelector('#btn-mute');
     if (btn) {
-      btn.textContent = this.sound.muted ? '🔇 MUTE' : '🔊 SFX';
+      btn.textContent = this.sound.muted ? '🔇' : '🔊';
     }
   }
 
@@ -630,10 +932,14 @@ class LiarsReactorApp {
 
         const grudgePct = Math.max(0, Math.min(100, Math.round(seat.grudge)));
         const speechText = seat.speech?.trim() || (seat.alive ? '...' : 'OFFLINE — HANGUS');
+        const isotopeBadge =
+          seat.plantedIsotopes > 0
+            ? `<span class="isotope-tag" title="Bom Isotop tertanam (+15% panas tiap gilirannya)">☢×${seat.plantedIsotopes}</span>`
+            : '';
 
         return `
           <article
-            class="seat-card ${isActive ? 'active' : ''} ${!seat.alive ? 'fried' : ''} ${isGaslight ? 'gaslight-flash' : ''}"
+            class="seat-card steel-plate ${isActive ? 'active' : ''} ${!seat.alive ? 'fried' : ''} ${isGaslight ? 'gaslight-flash' : ''}"
             data-tell="${seat.tell}"
             data-seat-id="${seat.id}"
           >
@@ -655,6 +961,7 @@ class LiarsReactorApp {
                     <div class="grudge-fill ${grudgePct >= 60 ? 'high' : ''}" style="width: ${grudgePct}%"></div>
                   </div>
                 </div>
+                ${isotopeBadge}
                 <span class="tell-badge" data-tell="${seat.tell}">${TELL_LABELS[seat.tell]}</span>
               </div>
 
@@ -673,6 +980,7 @@ class LiarsReactorApp {
     const ticker = this.root.querySelector('#ticker-list');
     const turnCounter = this.root.querySelector('#turn-counter');
     const spoofTag = this.root.querySelector<HTMLElement>('#spoof-tag');
+    const blackoutMask = this.root.querySelector<HTMLElement>('#blackout-mask');
     const s = this.state;
 
     if (spoofTag) {
@@ -683,10 +991,14 @@ class LiarsReactorApp {
       }
     }
 
+    if (blackoutMask) {
+      blackoutMask.hidden = !s.gaugeBlackout;
+    }
+
     if (telemetry) {
       const estMid = (s.knownMin + s.knownMax) / 2;
       const ratio = s.heat / Math.max(60, estMid);
-      const heatClass = ratio >= 0.85 ? 'crit' : ratio >= 0.62 ? 'warn' : '';
+      const heatClass = s.gaugeBlackout ? 'crit' : ratio >= 0.85 ? 'crit' : ratio >= 0.62 ? 'warn' : '';
       const activeSeat = s.seats[s.activeSeatIndex];
       const isPlayerTurn = s.phase === 'player_turn';
       const dirLabel = s.direction === 1 ? '↻ SEARAH' : '↺ TERBALIK';
@@ -702,15 +1014,17 @@ class LiarsReactorApp {
           ? `⏳ ${activeSeat?.name ?? 'AI'} BERPIKIR...`
           : s.phase.toUpperCase().replace('_', ' ');
 
+      const heatReadout = s.gaugeBlackout ? '??%' : `${Math.round(s.heat)}%`;
+
       telemetry.innerHTML = `
         <div class="panel-title">
           <span>CORE TELEMETRY</span>
-          <span>DECK ${s.deck.length}</span>
+          <span>DRAW ${s.playerDraw.length} / DISC ${s.playerDiscard.length}</span>
         </div>
 
-        <div class="heat-readout-box">
-          <span class="hud-label">REACTOR HEAT</span>
-          <div class="heat-number ${heatClass}">${Math.round(s.heat)}%</div>
+        <div class="heat-readout-box ${s.gaugeBlackout ? 'blackout' : ''}">
+          <span class="hud-label">${s.gaugeBlackout ? 'GAUGE BLACKOUT!' : 'REACTOR HEAT'}</span>
+          <div class="heat-number ${heatClass}">${heatReadout}</div>
         </div>
 
         <div class="telemetry-row">
@@ -734,17 +1048,57 @@ class LiarsReactorApp {
     }
 
     if (ticker) {
-      const recent = s.eventLog.slice(-14).reverse();
+      const recent = s.eventLog.slice(-16).reverse();
       ticker.innerHTML =
         recent.length > 0
           ? recent
-              .map(
-                (ev) =>
-                  `<div class="ticker-item type-${ev.type}">${escapeHtml(ev.text)}</div>`
-              )
+              .map((ev) => `<div class="ticker-item type-${ev.type}">${escapeHtml(ev.text)}</div>`)
               .join('')
           : '<div class="ticker-item">Reaktor aktif. Pilih kartu atau gertak lawan.</div>';
     }
+  }
+
+  private renderCardButtonHtml(inst: CardInstance, idx: number | null, disabled: boolean): string {
+    const def = CARDS[inst.id];
+    const isUpgraded = Boolean(inst.upgraded);
+    const badge = isUpgraded ? def.upgradedBadge : def.badge;
+    const desc = isUpgraded ? def.upgradedDescription : def.description;
+    const classes = [
+      'card-btn',
+      isUpgraded ? 'card-upgraded' : '',
+      def.isCurse ? 'card-curse' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const flagsHtml = [
+      isUpgraded ? '<span class="card-plus-tag">+UPG</span>' : '',
+      def.exhaust ? '<span class="card-exhaust-tag">EXHAUST</span>' : '',
+      def.isCurse ? '<span class="card-curse-tag">KUTUKAN</span>' : '',
+    ]
+      .filter(Boolean)
+      .join('');
+
+    return `
+      <button
+        type="button"
+        class="${classes}"
+        data-cat="${def.category}"
+        data-uid="${inst.uid}"
+        ${disabled ? 'disabled' : ''}
+      >
+        <div class="card-top">
+          <div class="card-top-left">
+            ${idx !== null ? `<span class="card-hotkey">${idx + 1}</span>` : ''}
+            <span class="card-cat-dot">${CATEGORY_LABELS[def.category]}</span>
+          </div>
+          <span class="card-badge">${escapeHtml(badge)}</span>
+        </div>
+        <div class="card-name">${escapeHtml(def.name)}${isUpgraded ? ' +' : ''}</div>
+        <div class="card-desc">${escapeHtml(desc)}</div>
+        ${flagsHtml ? `<div class="card-flags">${flagsHtml}</div>` : ''}
+      </button>
+    `;
   }
 
   private updatePlayerConsole(): void {
@@ -753,6 +1107,7 @@ class LiarsReactorApp {
 
     const s = this.state;
     const player = this.getPlayerSeat();
+    const role = ROLES[s.roleId];
     const canPlay = s.phase === 'player_turn' && Boolean(player?.alive);
 
     const hpPips = player
@@ -772,39 +1127,22 @@ class LiarsReactorApp {
           title="${escapeAttr(opt.hint)}"
           ${canPlay ? '' : 'disabled'}
         >
-          ${opt.label}
+          ${opt.label} <span style="opacity:0.65">[${opt.key}]</span>
         </button>
       `;
     }).join('');
 
-    const handHtml = (player?.hand ?? [])
-      .map((inst, idx) => {
-        const def = CARDS[inst.id];
-        return `
-          <button
-            type="button"
-            class="card-btn"
-            data-cat="${def.category}"
-            data-uid="${inst.uid}"
-            ${canPlay ? '' : 'disabled'}
-          >
-            <div class="card-top">
-              <span class="card-hotkey">${idx + 1}</span>
-              <span class="card-badge">${escapeHtml(def.badge)}</span>
-            </div>
-            <div class="card-name">${escapeHtml(def.name)}</div>
-            <div class="card-desc">${escapeHtml(def.description)}</div>
-          </button>
-        `;
-      })
-      .join('');
+    const hand = player?.hand ?? [];
+    const handCols = Math.max(4, Math.min(6, hand.length || 4));
+    const handHtml = hand.map((inst, idx) => this.renderCardButtonHtml(inst, idx, !canPlay)).join('');
 
     consoleEl.innerHTML = `
       <div class="player-toolbar">
         <div class="player-vitals">
-          <span class="player-tag">OPERATOR // YOU</span>
+          <span class="player-tag" style="color: ${role.accentColor}">${escapeHtml(role.name.toUpperCase())}</span>
           <div class="seat-hp" aria-label="Player HP">${hpPips}</div>
           ${player?.gaslightGuard ? '<span class="relic-chip">GUARD AKTIF</span>' : ''}
+          ${player && player.plantedIsotopes > 0 ? `<span class="isotope-tag">☢×${player.plantedIsotopes}</span>` : ''}
         </div>
 
         <div class="bluff-bar" role="group" aria-label="Pilih Gertakan">
@@ -813,8 +1151,8 @@ class LiarsReactorApp {
         </div>
       </div>
 
-      <div class="hand-row" aria-label="Kartu di Tangan">
-        ${handHtml || '<div class="ticker-item">Tidak ada kartu.</div>'}
+      <div class="hand-row" style="--hand-cols: ${handCols}" aria-label="Kartu di Tangan">
+        ${handHtml || '<div class="ticker-item">Tidak ada kartu di tangan.</div>'}
       </div>
     `;
 
@@ -839,12 +1177,25 @@ class LiarsReactorApp {
     });
   }
 
+  private getVisibleEncounterChoices() {
+    const enc = this.state.activeEncounter;
+    if (!enc) return [];
+    return enc.choices.filter((c) => !c.requiredRole || c.requiredRole === this.state.roleId);
+  }
+
   private updateModalLayer(): void {
     const layer = this.root.querySelector('#modal-layer');
     if (!layer) return;
 
     const s = this.state;
 
+    // 1. Deck Viewer Modal [D] takes top priority when open
+    if (this.showDeckModal) {
+      this.renderDeckModal(layer);
+      return;
+    }
+
+    // 2. Relic Draft (Boss Clear)
     if (s.phase === 'relic_draft') {
       const choicesHtml = s.relicChoices
         .map((id, idx) => {
@@ -861,12 +1212,12 @@ class LiarsReactorApp {
 
       layer.innerHTML = `
         <div class="modal-backdrop">
-          <section class="modal-box" role="dialog" aria-modal="true" aria-label="Pilih Relic">
+          <section class="modal-box steel-plate" role="dialog" aria-modal="true" aria-label="Pilih Relic">
             <div class="hazard-bar"></div>
             <div class="modal-body">
               <div>
-                <h2 class="modal-title">LANTAI ${s.floor} AMAN — PILIH RELIC</h2>
-                <p class="modal-sub">Pasang 1 modul eksperimental sebelum turun ke Lantai ${s.floor + 1}. (Shortcut: 1–3)</p>
+                <h2 class="modal-title">☢ BOSS SEKTOR ${s.floor} TUMBANG — PILIH RELIC</h2>
+                <p class="modal-sub">Pasang 1 modul eksperimental dari bangkai anomali sebelum melanjutkan perjalanan. (Shortcut: 1–3)</p>
               </div>
               <div class="relic-grid">${choicesHtml}</div>
             </div>
@@ -883,125 +1234,523 @@ class LiarsReactorApp {
       return;
     }
 
-    if (s.phase === 'floor_clear') {
-      layer.innerHTML = `
-        <div class="modal-backdrop">
-          <section class="modal-box tritium" role="dialog" aria-modal="true">
-            <div class="hazard-bar"></div>
-            <div class="modal-body">
-              <div>
-                <h2 class="modal-title">LANTAI ${s.floor} SELESAI</h2>
-                <p class="modal-sub">Reaktor distabilkan. Bersiap masuk Lantai ${s.floor + 1}.</p>
-              </div>
-              <div class="modal-actions">
-                <button type="button" class="btn btn-primary" id="btn-next-floor">
-                  LANJUT KE LANTAI ${s.floor + 1} ▶
-                </button>
-              </div>
-            </div>
-          </section>
-        </div>
-      `;
-      layer.querySelector('#btn-next-floor')?.addEventListener('click', () => this.handleNextFloor());
+    // 3. Text-RPG Encounter Modal
+    if (s.phase === 'encounter' && s.activeEncounter) {
+      this.renderEncounterModal(layer);
       return;
     }
 
+    // 4. Black Market Shop Modal
+    if (s.phase === 'shop' && s.shop) {
+      this.renderShopModal(layer);
+      return;
+    }
+
+    // 5. Victory / Game Over Autopsy Modal
     if (s.phase === 'game_over' || s.phase === 'victory') {
-      const isWin = s.phase === 'victory';
-      const st = s.stats;
-      const causeText =
-        st.causeOfDeath ||
-        (isWin
-          ? 'Seluruh 5 lantai Sindikat berhasil ditaklukkan tanpa meleleh.'
-          : 'Reaktor melewati ambang kritis di giliranmu.');
-
-      layer.innerHTML = `
-        <div class="modal-backdrop">
-          <section class="modal-box ${isWin ? 'tritium' : 'crimson'}" role="dialog" aria-modal="true" aria-label="Run Autopsy">
-            <div class="hazard-bar"></div>
-            <div class="modal-body">
-              <div>
-                <h2 class="modal-title">${isWin ? '☢ VICTORY // CORE MASTERED' : '☠ MELTDOWN // RUN AUTOPSY'}</h2>
-                <p class="modal-sub">Seed: ${escapeHtml(s.seed)}${s.isDaily ? ' (DAILY)' : ''} • Floor ${s.floor}/${s.maxFloors}</p>
-              </div>
-
-              <div class="autopsy-cause">
-                <strong>DIAGNOSA:</strong> ${escapeHtml(causeText)}
-              </div>
-
-              <div class="autopsy-grid">
-                <div class="autopsy-stat">
-                  <span class="k">Final Score</span>
-                  <span class="v">${s.score.toLocaleString('en-US')}</span>
-                </div>
-                <div class="autopsy-stat">
-                  <span class="k">Peak Mult</span>
-                  <span class="v">×${st.peakMultiplier.toFixed(1)}</span>
-                </div>
-                <div class="autopsy-stat">
-                  <span class="k">Peak Heat</span>
-                  <span class="v">${Math.round(st.peakHeat)}%</span>
-                </div>
-                <div class="autopsy-stat">
-                  <span class="k">Turns</span>
-                  <span class="v">${st.turnsSurvived}</span>
-                </div>
-                <div class="autopsy-stat">
-                  <span class="k">Bluffs Pulled</span>
-                  <span class="v">${st.bluffsPulled}</span>
-                </div>
-                <div class="autopsy-stat">
-                  <span class="k">Lies Caught</span>
-                  <span class="v">${st.liesCaught}</span>
-                </div>
-                <div class="autopsy-stat">
-                  <span class="k">AIs Fried</span>
-                  <span class="v">${st.aisFried}</span>
-                </div>
-                <div class="autopsy-stat">
-                  <span class="k">Relics</span>
-                  <span class="v">${s.relics.length}</span>
-                </div>
-              </div>
-
-              <div class="modal-actions">
-                <button type="button" class="btn btn-tritium" id="btn-share-result">
-                  📋 COPY SHARE RESULT
-                </button>
-                <button type="button" class="btn btn-primary" id="btn-play-again">
-                  ↻ PLAY AGAIN [R]
-                </button>
-                <button type="button" class="btn" id="btn-back-title">
-                  TITLE
-                </button>
-              </div>
-            </div>
-          </section>
-        </div>
-      `;
-
-      const shareBtn = layer.querySelector<HTMLButtonElement>('#btn-share-result');
-      shareBtn?.addEventListener('click', () => {
-        const text = this.engine.getShareText();
-        navigator.clipboard?.writeText(text).catch(() => {});
-        shareBtn.textContent = '✓ TERSALIN KE CLIPBOARD!';
-        if (this.copiedTimerId !== null) window.clearTimeout(this.copiedTimerId);
-        this.copiedTimerId = window.setTimeout(() => {
-          if (shareBtn.isConnected) shareBtn.textContent = '📋 COPY SHARE RESULT';
-        }, 1600);
-      });
-
-      layer.querySelector('#btn-play-again')?.addEventListener('click', () => {
-        this.startNewRun(getRandomSeed(), false);
-      });
-
-      layer.querySelector('#btn-back-title')?.addEventListener('click', () => {
-        this.openTitleScreen();
-      });
+      this.renderEndModal(layer);
       return;
     }
 
     layer.innerHTML = '';
+  }
+
+  private renderDeckModal(layer: Element): void {
+    const s = this.state;
+    const curses = s.masterDeck.filter((c) => CARDS[c.id].isCurse).length;
+    const upgraded = s.masterDeck.filter((c) => c.upgraded).length;
+    const cardsHtml = s.masterDeck.map((inst) => this.renderCardButtonHtml(inst, null, false)).join('');
+
+    layer.innerHTML = `
+      <div class="modal-backdrop" id="deck-backdrop">
+        <section class="modal-box wide steel-plate" role="dialog" aria-modal="true" aria-label="Master Deck">
+          <div class="hazard-bar"></div>
+          <div class="modal-body">
+            <div class="modal-header-row">
+              <div>
+                <h2 class="modal-title">MASTER DECK (${s.masterDeck.length} KARTU)</h2>
+                <p class="modal-sub">
+                  Upgraded (+): <strong style="color:var(--gold)">${upgraded}</strong> •
+                  Kutukan: <strong style="color:var(--curse)">${curses}</strong> •
+                  Draw Pile: <strong>${s.playerDraw.length}</strong> • Discard: <strong>${s.playerDiscard.length}</strong>
+                </p>
+              </div>
+              <button type="button" class="btn btn-sm" id="btn-close-deck">✕ TUTUP [ESC]</button>
+            </div>
+            <div class="deck-grid">${cardsHtml}</div>
+          </div>
+        </section>
+      </div>
+    `;
+
+    layer.querySelector('#btn-close-deck')?.addEventListener('click', () => {
+      this.showDeckModal = false;
+      this.updateModalLayer();
+    });
+    layer.querySelector('#deck-backdrop')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) {
+        this.showDeckModal = false;
+        this.updateModalLayer();
+      }
+    });
+  }
+
+  private renderEncounterModal(layer: Element): void {
+    const s = this.state;
+    const enc = s.activeEncounter!;
+    const outcome = s.encounterOutcome;
+    const isDecon = enc.id === 'decon_bay';
+
+    if (outcome) {
+      const effectsHtml = outcome.effects
+        .map((eff) => {
+          const isNeg = eff.includes('-1 HP') || eff.toLowerCase().includes('kutukan') || eff.toLowerCase().includes('grudge');
+          return `<span class="outcome-effect-chip ${isNeg ? 'negative' : ''}">${escapeHtml(eff)}</span>`;
+        })
+        .join('');
+
+      layer.innerHTML = `
+        <div class="modal-backdrop">
+          <section class="modal-box tritium ${isDecon ? 'decon-bay' : ''} steel-plate" role="dialog" aria-modal="true" aria-label="Hasil Encounter">
+            <div class="hazard-bar ${isDecon ? 'tritium' : ''}"></div>
+            <div class="modal-body">
+              ${isDecon ? '<div class="decon-banner">✚ DECONTAMINATION BAY // LANTAI HEAL</div>' : ''}
+              <div class="modal-header-row">
+                <div>
+                  <h2 class="modal-title">${escapeHtml(outcome.title)}</h2>
+                  <p class="modal-sub">${escapeHtml(enc.sectorTag)} • ${isDecon ? 'DEKONTAMINASI SELESAI' : 'HASIL EKSPEDISI'}</p>
+                </div>
+                <span class="hud-pill hud-credits"><span class="hud-label">₵</span><span class="hud-val gold">${s.credits}</span></span>
+              </div>
+
+              <div class="encounter-terminal">
+                <div class="encounter-sector">// LOG TRANSMISI SEKTOR</div>
+                <p class="encounter-story">${escapeHtml(outcome.resultText)}</p>
+              </div>
+
+              ${effectsHtml ? `<div class="outcome-effects">${effectsHtml}</div>` : ''}
+
+              <div class="modal-actions">
+                <button type="button" class="btn ${isDecon ? 'btn-tritium' : 'btn-primary'}" id="btn-enc-continue">
+                  ${isDecon ? 'LANJUT KE PASAR GELAP ▶ [ENTER]' : 'MASUK PASAR GELAP ▶ [ENTER]'}
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      `;
+
+      layer.querySelector('#btn-enc-continue')?.addEventListener('click', () => {
+        this.handleContinueAfterEncounter();
+      });
+      return;
+    }
+
+    const visibleChoices = this.getVisibleEncounterChoices();
+    const choicesHtml = visibleChoices
+      .map((choice, idx) => {
+        const isRoleBonus = choice.requiredRole === s.roleId;
+        return `
+          <button
+            type="button"
+            class="encounter-choice-btn ${isRoleBonus ? 'role-bonus' : ''}"
+            data-choice-id="${choice.id}"
+          >
+            <div class="encounter-choice-head">
+              <span class="encounter-choice-label">[${idx + 1}] ${escapeHtml(choice.label)}</span>
+              ${isRoleBonus ? '<span class="role-bonus-tag">★ ROLE BONUS</span>' : ''}
+            </div>
+            <span class="encounter-choice-hint">${escapeHtml(choice.hint)}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    layer.innerHTML = `
+      <div class="modal-backdrop">
+        <section class="modal-box ${isDecon ? 'tritium decon-bay' : ''} steel-plate" role="dialog" aria-modal="true" aria-label="Reactor Encounter">
+          <div class="hazard-bar ${isDecon ? 'tritium' : ''}"></div>
+          <div class="modal-body">
+            ${isDecon ? '<div class="decon-banner">✚ DECONTAMINATION BAY // LANTAI HEAL</div>' : ''}
+            <div class="modal-header-row">
+              <div>
+                <h2 class="modal-title">${escapeHtml(enc.title)}</h2>
+                <p class="modal-sub">
+                  ${
+                    isDecon
+                      ? `SAFE ROOM SEKTOR ${s.floor} — Persiapan gratis sebelum Boss Sektor ${s.floor + 1} [1–${visibleChoices.length}]`
+                      : `TRANSIT SEKTOR ${s.floor} → ${s.floor + 1} • Pilih tindakanmu [1–${visibleChoices.length}]`
+                  }
+                </p>
+              </div>
+              <button type="button" class="btn btn-sm" id="btn-enc-deck">🃏 DEK [D]</button>
+            </div>
+
+            <div class="encounter-terminal">
+              <div class="encounter-sector">${escapeHtml(enc.sectorTag)}</div>
+              <p class="encounter-story">${escapeHtml(enc.body)}</p>
+            </div>
+
+            <div class="encounter-choices">${choicesHtml}</div>
+          </div>
+        </section>
+      </div>
+    `;
+
+    layer.querySelector('#btn-enc-deck')?.addEventListener('click', () => {
+      this.showDeckModal = true;
+      this.updateModalLayer();
+    });
+
+    layer.querySelectorAll<HTMLButtonElement>('.encounter-choice-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cid = btn.dataset.choiceId;
+        if (cid) this.handleChooseEncounter(cid);
+      });
+    });
+  }
+
+  private renderShopModal(layer: Element): void {
+    const s = this.state;
+    const shop = s.shop!;
+    const player = this.getPlayerSeat();
+    const hasBribeDiscount = s.relics.includes('bribe_ledger');
+
+    const shopCardsHtml = shop.cards
+      .map((item, idx) => {
+        const def = CARDS[item.id];
+        const canAfford = s.credits >= item.cost;
+        const disabled = item.sold || !canAfford;
+        return `
+          <div class="shop-item-card ${item.sold ? 'sold' : ''}">
+            <button
+              type="button"
+              class="card-btn ${def.isCurse ? 'card-curse' : ''}"
+              data-cat="${def.category}"
+              data-shop-card="${idx}"
+              ${disabled ? 'disabled' : ''}
+            >
+              <div class="card-top">
+                <span class="card-cat-dot">${CATEGORY_LABELS[def.category]}</span>
+                <span class="card-badge">${escapeHtml(def.badge)}</span>
+              </div>
+              <div class="card-name">${escapeHtml(def.name)}</div>
+              <div class="card-desc">${escapeHtml(def.description)}</div>
+              ${def.exhaust ? '<div class="card-flags"><span class="card-exhaust-tag">EXHAUST</span></div>' : ''}
+              <div class="shop-price-bar ${item.sold ? 'sold-label' : canAfford ? '' : 'cant-afford'}">
+                <span>${item.sold ? 'TERJUAL' : `BELI`}</span>
+                <span>${item.sold ? '✓' : `₵ ${item.cost}`}</span>
+              </div>
+            </button>
+          </div>
+        `;
+      })
+      .join('');
+
+    const shopRelicsHtml = shop.relics
+      .map((item, idx) => {
+        const r = RELICS[item.id];
+        const canAfford = s.credits >= item.cost;
+        const disabled = item.sold || !canAfford;
+        return `
+          <div class="shop-item-card ${item.sold ? 'sold' : ''}">
+            <button
+              type="button"
+              class="relic-card"
+              data-shop-relic="${idx}"
+              ${disabled ? 'disabled' : ''}
+            >
+              <span class="relic-tag">${escapeHtml(r.tag)}</span>
+              <div class="relic-name">${escapeHtml(r.name)}</div>
+              <div class="relic-desc">${escapeHtml(r.description)}</div>
+              <div class="shop-price-bar ${item.sold ? 'sold-label' : canAfford ? '' : 'cant-afford'}">
+                <span>${item.sold ? 'TERPASANG' : 'PASANG RELIK'}</span>
+                <span>${item.sold ? '✓' : `₵ ${item.cost}`}</span>
+              </div>
+            </button>
+          </div>
+        `;
+      })
+      .join('');
+
+    const upgradableCards = s.masterDeck.filter((c) => !c.upgraded && !CARDS[c.id].isCurse);
+    const canUpgrade = !shop.upgradedThisShop && s.credits >= shop.upgradeCost && upgradableCards.length > 0;
+    const canBurn = !shop.burnedThisShop && s.credits >= shop.burnCost && s.masterDeck.length > 5;
+    const canHeal =
+      !shop.healedThisShop &&
+      s.credits >= shop.healCost &&
+      Boolean(player && player.hp < player.maxHp);
+
+    let pickerHtml = '';
+    if (this.shopMode === 'upgrade' && canUpgrade) {
+      const listHtml = upgradableCards
+        .map((inst) => this.renderCardButtonHtml(inst, null, false))
+        .join('');
+      pickerHtml = `
+        <div class="shop-picker-panel">
+          <div class="shop-section-label">
+            <span style="color:var(--gold)">★ PILIH 1 KARTU UNTUK DI-UPGRADE (+) — ₵ ${shop.upgradeCost}</span>
+            <button type="button" class="btn btn-sm" id="btn-cancel-picker">BATAL</button>
+          </div>
+          <div class="shop-picker-grid" data-picker-mode="upgrade">${listHtml}</div>
+        </div>
+      `;
+    } else if (this.shopMode === 'burn' && canBurn) {
+      // Sort curses first so player can easily incinerate them!
+      const sorted = [...s.masterDeck].sort(
+        (a, b) => Number(Boolean(CARDS[b.id].isCurse)) - Number(Boolean(CARDS[a.id].isCurse))
+      );
+      const listHtml = sorted.map((inst) => this.renderCardButtonHtml(inst, null, false)).join('');
+      pickerHtml = `
+        <div class="shop-picker-panel" style="border-color: var(--crimson)">
+          <div class="shop-section-label">
+            <span style="color:var(--crimson)">🔥 PILIH 1 KARTU UNTUK DIBAKAR PERMANEN — ₵ ${shop.burnCost}</span>
+            <button type="button" class="btn btn-sm" id="btn-cancel-picker">BATAL</button>
+          </div>
+          <div class="shop-picker-grid" data-picker-mode="burn">${listHtml}</div>
+        </div>
+      `;
+    }
+
+    const hpPips = player
+      ? Array.from({ length: player.maxHp }, (_, idx) => {
+          const alivePip = idx < player.hp;
+          return `<span class="hp-pip ${alivePip ? '' : 'lost'}"></span>`;
+        }).join('')
+      : '';
+
+    layer.innerHTML = `
+      <div class="modal-backdrop">
+        <section class="modal-box wide steel-plate" role="dialog" aria-modal="true" aria-label="Pasar Gelap">
+          <div class="hazard-bar"></div>
+          <div class="modal-body">
+            <div class="modal-header-row">
+              <div>
+                <h2 class="modal-title">PASAR GELAP // KORIDOR ${s.floor}</h2>
+                <p class="modal-sub">
+                  Selundupan suku cadang inti. ${hasBribeDiscount ? '★ DISKON BUKU SUAP -25% AKTIF!' : 'Belanjakan Credits sebelum turun ke Sektor berikutnya.'}
+                </p>
+              </div>
+              <button type="button" class="btn btn-sm" id="btn-shop-deck">🃏 DEK (${s.masterDeck.length}) [D]</button>
+            </div>
+
+            <div class="shop-topbar">
+              <div style="display:flex;align-items:center;gap:14px;">
+                <span class="shop-credits-big">₵ ${s.credits}</span>
+                <div class="seat-hp" title="HP Kamu">${hpPips}</div>
+              </div>
+              <span style="font-size:11px;color:var(--text-dim);">
+                LANTAI BERIKUTNYA: <strong style="color:var(--amber)">SEKTOR ${s.floor + 1}</strong>
+              </span>
+            </div>
+
+            <div>
+              <div class="shop-section-label"><span>RAK KARTU SELUNDUPAN</span></div>
+              <div class="shop-cards-grid">${shopCardsHtml}</div>
+            </div>
+
+            <div>
+              <div class="shop-section-label"><span>MODUL RELIK ILEGAL</span></div>
+              <div class="shop-relics-grid">${shopRelicsHtml}</div>
+            </div>
+
+            <div>
+              <div class="shop-section-label"><span>BENGKEL BAWAH TANAH (1× PER KUNJUNGAN)</span></div>
+              <div class="shop-services-row">
+                <button
+                  type="button"
+                  class="shop-service-btn ${this.shopMode === 'upgrade' ? 'active-mode' : ''}"
+                  id="btn-shop-upgrade"
+                  ${canUpgrade ? '' : 'disabled'}
+                >
+                  <div class="shop-service-head">
+                    <span>★ UPGRADE KARTU (+)</span>
+                    <span class="shop-service-cost">${shop.upgradedThisShop ? 'SELESAI' : `₵ ${shop.upgradeCost}`}</span>
+                  </div>
+                  <span class="shop-service-desc">Tingkatkan 1 kartu dek ke versi emas (+).</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="shop-service-btn ${this.shopMode === 'burn' ? 'active-mode' : ''}"
+                  id="btn-shop-burn"
+                  ${canBurn ? '' : 'disabled'}
+                >
+                  <div class="shop-service-head">
+                    <span>🔥 INCINERATE KARTU</span>
+                    <span class="shop-service-cost">${shop.burnedThisShop ? 'SELESAI' : `₵ ${shop.burnCost}`}</span>
+                  </div>
+                  <span class="shop-service-desc">Hapus permanen Kutukan / kartu lemah dari dek.</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="shop-service-btn"
+                  id="btn-shop-heal"
+                  ${canHeal ? '' : 'disabled'}
+                >
+                  <div class="shop-service-head">
+                    <span>♥ TAMBAL HP (+1)</span>
+                    <span class="shop-service-cost">${shop.healedThisShop ? 'SELESAI' : `₵ ${shop.healCost}`}</span>
+                  </div>
+                  <span class="shop-service-desc">${player && player.hp >= player.maxHp ? 'HP sudah penuh.' : 'Pulihkan +1 HP operator.'}</span>
+                </button>
+              </div>
+            </div>
+
+            ${pickerHtml}
+
+            <div class="modal-actions">
+              <button type="button" class="btn btn-primary" id="btn-leave-shop">
+                TURUN KE SEKTOR ${s.floor + 1} ▶
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+
+    layer.querySelector('#btn-shop-deck')?.addEventListener('click', () => {
+      this.showDeckModal = true;
+      this.updateModalLayer();
+    });
+
+    layer.querySelectorAll<HTMLButtonElement>('[data-shop-card]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.shopCard);
+        if (!Number.isNaN(idx)) this.handleBuyShopCard(idx);
+      });
+    });
+
+    layer.querySelectorAll<HTMLButtonElement>('[data-shop-relic]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.shopRelic);
+        if (!Number.isNaN(idx)) this.handleBuyShopRelic(idx);
+      });
+    });
+
+    layer.querySelector('#btn-shop-upgrade')?.addEventListener('click', () => {
+      this.shopMode = this.shopMode === 'upgrade' ? 'browse' : 'upgrade';
+      this.updateModalLayer();
+    });
+
+    layer.querySelector('#btn-shop-burn')?.addEventListener('click', () => {
+      this.shopMode = this.shopMode === 'burn' ? 'browse' : 'burn';
+      this.updateModalLayer();
+    });
+
+    layer.querySelector('#btn-shop-heal')?.addEventListener('click', () => {
+      this.handleHealAtShop();
+    });
+
+    layer.querySelector('#btn-cancel-picker')?.addEventListener('click', () => {
+      this.shopMode = 'browse';
+      this.updateModalLayer();
+    });
+
+    layer.querySelectorAll<HTMLButtonElement>('.shop-picker-grid .card-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const uid = btn.dataset.uid;
+        if (!uid) return;
+        if (this.shopMode === 'upgrade') {
+          this.handleUpgradeCard(uid);
+        } else if (this.shopMode === 'burn') {
+          this.handleBurnCard(uid);
+        }
+      });
+    });
+
+    layer.querySelector('#btn-leave-shop')?.addEventListener('click', () => {
+      this.handleLeaveShop();
+    });
+  }
+
+  private renderEndModal(layer: Element): void {
+    const s = this.state;
+    const isWin = s.phase === 'victory';
+    const role = ROLES[s.roleId];
+    const st = s.stats;
+    const causeText =
+      st.causeOfDeath ||
+      (isWin
+        ? `Seluruh ${s.maxFloors} sektor Sindikat & Core Omega berhasil ditaklukkan tanpa meleleh!`
+        : 'Reaktor melewati ambang kritis di giliranmu.');
+
+    const floorLabel = s.endlessMode ? `ENDLESS L-${s.floor}` : `Sektor ${s.floor}/${s.maxFloors}`;
+
+    layer.innerHTML = `
+      <div class="modal-backdrop">
+        <section class="modal-box wide ${isWin ? 'tritium' : 'crimson'} steel-plate" role="dialog" aria-modal="true" aria-label="Run Autopsy">
+          <div class="hazard-bar ${isWin ? '' : 'crimson'}"></div>
+          <div class="modal-body">
+            <div>
+              <h2 class="modal-title">${isWin ? '☢ VICTORY // CORE OMEGA CONQUERED' : '☠ MELTDOWN // RUN AUTOPSY'}</h2>
+              <p class="modal-sub">
+                Operator: <strong style="color:${role.accentColor}">${escapeHtml(role.name)}</strong> •
+                Seed: ${escapeHtml(s.seed)}${s.isDaily ? ' (DAILY)' : ''} • ${floorLabel}
+              </p>
+            </div>
+
+            <div class="autopsy-cause">
+              <strong>DIAGNOSA:</strong> ${escapeHtml(causeText)}
+            </div>
+
+            <div class="autopsy-grid">
+              <div class="autopsy-stat"><span class="k">Final Score</span><span class="v">${s.score.toLocaleString('en-US')}</span></div>
+              <div class="autopsy-stat"><span class="k">Peak Mult</span><span class="v">×${st.peakMultiplier.toFixed(1)}</span></div>
+              <div class="autopsy-stat"><span class="k">Peak Heat</span><span class="v">${Math.round(st.peakHeat)}%</span></div>
+              <div class="autopsy-stat"><span class="k">Turns</span><span class="v">${st.turnsSurvived}</span></div>
+              <div class="autopsy-stat"><span class="k">Credits ₵</span><span class="v">${s.credits}</span></div>
+              <div class="autopsy-stat"><span class="k">Bluffs Pulled</span><span class="v">${st.bluffsPulled}</span></div>
+              <div class="autopsy-stat"><span class="k">Lies Caught</span><span class="v">${st.liesCaught}</span></div>
+              <div class="autopsy-stat"><span class="k">AIs Fried</span><span class="v">${st.aisFried}</span></div>
+              <div class="autopsy-stat"><span class="k">Bosses</span><span class="v">${st.bossesCleared}</span></div>
+              <div class="autopsy-stat"><span class="k">Relics / Enc</span><span class="v">${s.relics.length} / ${st.encountersResolved}</span></div>
+            </div>
+
+            <div class="modal-actions">
+              ${
+                isWin && !s.endlessMode
+                  ? '<button type="button" class="btn btn-gold" id="btn-enter-endless">☢ ENTER ENDLESS OVERDRIVE</button>'
+                  : ''
+              }
+              <button type="button" class="btn btn-tritium" id="btn-share-result">
+                📋 COPY SHARE RESULT
+              </button>
+              <button type="button" class="btn btn-primary" id="btn-play-again">
+                ↻ PLAY AGAIN [R]
+              </button>
+              <button type="button" class="btn" id="btn-back-title">
+                TITLE
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+
+    layer.querySelector('#btn-enter-endless')?.addEventListener('click', () => {
+      this.handleEnterEndless();
+    });
+
+    const shareBtn = layer.querySelector<HTMLButtonElement>('#btn-share-result');
+    shareBtn?.addEventListener('click', () => {
+      const text = this.engine.getShareText();
+      navigator.clipboard?.writeText(text).catch(() => {});
+      shareBtn.textContent = '✓ TERSALIN KE CLIPBOARD!';
+      if (this.copiedTimerId !== null) window.clearTimeout(this.copiedTimerId);
+      this.copiedTimerId = window.setTimeout(() => {
+        if (shareBtn.isConnected) shareBtn.textContent = '📋 COPY SHARE RESULT';
+      }, 1600);
+    });
+
+    layer.querySelector('#btn-play-again')?.addEventListener('click', () => {
+      this.openRoleSelect(getRandomSeed(), false);
+    });
+
+    layer.querySelector('#btn-back-title')?.addEventListener('click', () => {
+      this.openTitleScreen();
+    });
   }
 }
 
