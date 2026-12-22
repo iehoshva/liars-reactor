@@ -1,7 +1,6 @@
 import './style.css';
 import { CARDS } from './cards';
-import { RELICS } from './relics';
-import { ROLE_LIST, ROLES } from './roles';
+import { ROLE_LIST } from './roles';
 import { GameEngine } from './game';
 import { SoundEngine } from './audio';
 import { ReactorCanvas } from './reactorCanvas';
@@ -10,12 +9,17 @@ import { getRandomSeed, getTodaySeed } from './rng';
 import {
   UI_TEXT,
   getBluffOptions,
+  getBossText,
   getCardText,
+  getEncounterText,
+  getRelicText,
+  getRivalTitle,
   getRoleText,
   getTellLabel,
   loadLang,
   renderManualHtml,
   saveLang,
+  translateDynamicText,
   type Lang,
 } from './i18n';
 import type {
@@ -766,7 +770,7 @@ class LiarsReactorApp {
     const tr = UI_TEXT[this.lang];
     const cardsHtml = ROLE_LIST.map((rawRole, idx) => {
       const role = getRoleText(rawRole.id, this.lang);
-      const startRelic = RELICS[role.startingRelic];
+      const startRelic = getRelicText(role.startingRelic, this.lang);
       const sigCardsHtml = role.signatureCards
         .map((cid) => `<span class="role-chip">${escapeHtml(getCardText(cid, false, this.lang).name)}</span>`)
         .join('');
@@ -799,7 +803,7 @@ class LiarsReactorApp {
           <div class="role-loadout">
             <span class="role-loadout-label">${tr.startRelicLabel} &amp; ${tr.startCardsLabel}</span>
             <div class="role-chips">
-              <span class="role-chip relic" title="${escapeAttr(startRelic.description)}">★ ${escapeHtml(startRelic.name)}</span>
+              <span class="role-chip relic" title="${escapeAttr(startRelic.desc)}">★ ${escapeHtml(startRelic.name)}</span>
               ${sigCardsHtml}
             </div>
           </div>
@@ -865,7 +869,7 @@ class LiarsReactorApp {
           </section>
           <aside class="ticker-panel steel-plate">
             <div class="panel-title">
-              <span>EVENT LOG</span>
+              <span id="event-log-title">${UI_TEXT[this.lang].eventLog}</span>
               <span id="turn-counter">T-0</span>
             </div>
             <div class="ticker-list" id="ticker-list"></div>
@@ -889,20 +893,23 @@ class LiarsReactorApp {
     if (!hud) return;
 
     const s = this.state;
-    const role = ROLES[s.roleId];
+    const tr = UI_TEXT[this.lang];
+    const isEn = this.lang === 'en';
+    const role = getRoleText(s.roleId, this.lang);
     const relicsHtml =
       s.relics.length > 0
         ? s.relics
             .map((id) => {
-              const r = RELICS[id];
-              return `<span class="relic-chip" title="${escapeAttr(`${r.name}: ${r.description}`)}">${escapeHtml(r.tag)}</span>`;
+              const r = getRelicText(id, this.lang);
+              return `<span class="relic-chip" title="${escapeAttr(`${r.name}: ${r.desc}`)}">${escapeHtml(r.tag)}</span>`;
             })
             .join('')
         : '<span class="relic-empty">NO RELICS</span>';
 
+    const floorPrefix = isEn ? 'F' : 'L';
     const floorPill = s.endlessMode
-      ? `<div class="hud-pill hud-endless-badge"><span class="hud-label">ENDLESS</span><span class="hud-val">L-${s.floor}</span></div>`
-      : `<div class="hud-pill"><span class="hud-label">SEKTOR</span><span class="hud-val amber">${s.floor}/${s.maxFloors}</span></div>`;
+      ? `<div class="hud-pill hud-endless-badge"><span class="hud-label">${tr.endless}</span><span class="hud-val">${floorPrefix}-${s.floor}</span></div>`
+      : `<div class="hud-pill"><span class="hud-label">${tr.sector}</span><span class="hud-val amber">${s.floor}/${s.maxFloors}</span></div>`;
 
     hud.innerHTML = `
       <div class="hud-group">
@@ -914,19 +921,19 @@ class LiarsReactorApp {
         >
           <span>${escapeHtml(role.name)}</span>
         </div>
-        <div class="hud-pill hud-credits" title="Credits Pasar Gelap">
+        <div class="hud-pill hud-credits" title="${isEn ? 'Black Market Credits' : 'Credits Pasar Gelap'}">
           <span class="hud-label">₵</span>
           <span class="hud-val gold">${s.credits}</span>
         </div>
         <div class="hud-pill">
-          <span class="hud-label">SCORE</span>
+          <span class="hud-label">${tr.score}</span>
           <span class="hud-val tritium">${s.score.toLocaleString('en-US')}</span>
         </div>
         <div class="hud-pill hud-mult">
-          <span class="hud-label">MULT</span>
+          <span class="hud-label">${tr.mult}</span>
           <span class="hud-val">×${s.multiplier.toFixed(1)}</span>
         </div>
-        <button type="button" class="hud-pill hud-seed" id="btn-copy-seed" title="Klik untuk salin seed">
+        <button type="button" class="hud-pill hud-seed" id="btn-copy-seed" title="${isEn ? 'Click to copy seed' : 'Klik untuk salin seed'}">
           <span class="hud-label">${s.isDaily ? 'DAILY' : 'SEED'}</span>
           <span class="hud-val">${escapeHtml(s.seed)}</span>
         </button>
@@ -995,12 +1002,13 @@ class LiarsReactorApp {
       return;
     }
 
-    if (cornerTag) cornerTag.textContent = `ANOMALY // ${boss.name}`;
+    const bossText = getBossText(boss.id, this.lang);
+    if (cornerTag) cornerTag.textContent = `ANOMALY // ${bossText.name}`;
     slot.innerHTML = `
-      <div class="boss-banner" role="alert" title="${escapeAttr(`${boss.name} — ${boss.ruleDesc}`)}">
+      <div class="boss-banner" role="alert" title="${escapeAttr(`${bossText.name} — ${bossText.ruleDesc}`)}">
         <span class="boss-banner-tag">☢ BOSS ANOMALY</span>
-        <span class="boss-banner-name">${escapeHtml(boss.name)}</span>
-        <span class="boss-banner-rule"><strong>${escapeHtml(boss.ruleTitle)}:</strong> ${escapeHtml(boss.ruleDesc)}</span>
+        <span class="boss-banner-name">${escapeHtml(bossText.name)}</span>
+        <span class="boss-banner-rule"><strong>${escapeHtml(bossText.ruleTitle)}:</strong> ${escapeHtml(bossText.ruleDesc)}</span>
       </div>
     `;
   }
@@ -1017,6 +1025,8 @@ class LiarsReactorApp {
     if (!row) return;
 
     const s = this.state;
+    const tr = UI_TEXT[this.lang];
+    const isEn = this.lang === 'en';
     const activeSeat = s.seats[s.activeSeatIndex];
     const aiSeats = s.seats.filter((seat) => !seat.isPlayer);
 
@@ -1033,10 +1043,17 @@ class LiarsReactorApp {
         }).join('');
 
         const grudgePct = Math.max(0, Math.min(100, Math.round(seat.grudge)));
-        const speechText = seat.speech?.trim() || (seat.alive ? '...' : 'OFFLINE — HANGUS');
+        const rawSpeech = seat.speech?.trim();
+        const speechText = rawSpeech
+          ? translateDynamicText(rawSpeech, this.lang)
+          : seat.alive
+            ? '...'
+            : isEn
+              ? 'OFFLINE — FRIED'
+              : 'OFFLINE — HANGUS';
         const isotopeBadge =
           seat.plantedIsotopes > 0
-            ? `<span class="isotope-tag" title="Bom Isotop tertanam (+15% panas tiap gilirannya)">☢×${seat.plantedIsotopes}</span>`
+            ? `<span class="isotope-tag" title="${isEn ? 'Planted Isotope Bomb (+15% heat each turn)' : 'Bom Isotop tertanam (+15% panas tiap gilirannya)'}">☢×${seat.plantedIsotopes}</span>`
             : '';
 
         return `
@@ -1051,14 +1068,14 @@ class LiarsReactorApp {
               <div class="seat-header">
                 <div class="seat-name-wrap">
                   <span class="seat-name">${escapeHtml(seat.name)}</span>
-                  <span class="seat-role">${escapeHtml(seat.title)}</span>
+                  <span class="seat-role">${escapeHtml(getRivalTitle(archetype, this.lang))}</span>
                 </div>
                 <div class="seat-hp" aria-label="HP ${seat.hp}/${seat.maxHp}">${hpPips}</div>
               </div>
 
               <div class="seat-meters">
-                <div class="grudge-bar-wrap" title="Tingkat Dendam AI: ${grudgePct}%">
-                  <span class="grudge-label">DENDAM ${grudgePct}%</span>
+                <div class="grudge-bar-wrap" title="${isEn ? `AI Grudge Level: ${grudgePct}%` : `Tingkat Dendam AI: ${grudgePct}%`}">
+                  <span class="grudge-label">${tr.grudgeLabel} ${grudgePct}%</span>
                   <div class="grudge-track">
                     <div class="grudge-fill ${grudgePct >= 60 ? 'high' : ''}" style="width: ${grudgePct}%"></div>
                   </div>
@@ -1080,16 +1097,22 @@ class LiarsReactorApp {
   private updateTelemetryAndTicker(): void {
     const telemetry = this.root.querySelector('#telemetry-panel');
     const ticker = this.root.querySelector('#ticker-list');
+    const eventLogTitle = this.root.querySelector('#event-log-title');
     const turnCounter = this.root.querySelector('#turn-counter');
     const spoofTag = this.root.querySelector<HTMLElement>('#spoof-tag');
     const blackoutMask = this.root.querySelector<HTMLElement>('#blackout-mask');
     const s = this.state;
+    const tr = UI_TEXT[this.lang];
+
+    if (eventLogTitle) {
+      eventLogTitle.textContent = tr.eventLog;
+    }
 
     if (spoofTag) {
       spoofTag.hidden = s.falseGaugeOffset === 0;
       if (s.falseGaugeOffset !== 0) {
         const sign = s.falseGaugeOffset > 0 ? '+' : '';
-        spoofTag.textContent = `AI GAUGE ${sign}${s.falseGaugeOffset}%`;
+        spoofTag.textContent = `${tr.aiGaugeLabel} ${sign}${s.falseGaugeOffset}%`;
       }
     }
 
@@ -1103,7 +1126,7 @@ class LiarsReactorApp {
       const heatClass = s.gaugeBlackout ? 'crit' : ratio >= 0.85 ? 'crit' : ratio >= 0.62 ? 'warn' : '';
       const activeSeat = s.seats[s.activeSeatIndex];
       const isPlayerTurn = s.phase === 'player_turn';
-      const dirLabel = s.direction === 1 ? '↻ SEARAH' : '↺ TERBALIK';
+      const dirLabel = s.direction === 1 ? tr.dirCw : tr.dirCcw;
 
       const rangeKnown = s.knownMax - s.knownMin <= 34;
       const thresholdText = rangeKnown
@@ -1111,9 +1134,9 @@ class LiarsReactorApp {
         : `? (${s.knownMin}–${s.knownMax}%)`;
 
       const turnText = isPlayerTurn
-        ? '▶ GILIRANMU'
+        ? tr.yourTurn
         : s.phase === 'ai_turn'
-          ? `⏳ ${activeSeat?.name ?? 'AI'} BERPIKIR...`
+          ? `⏳ ${activeSeat?.name ?? 'AI'} ${tr.aiThinking}`
           : s.phase.toUpperCase().replace('_', ' ');
 
       const heatReadout = s.gaugeBlackout ? '??%' : `${Math.round(s.heat)}%`;
@@ -1121,21 +1144,21 @@ class LiarsReactorApp {
       telemetry.innerHTML = `
         <div class="panel-title">
           <span>CORE TELEMETRY</span>
-          <span>DRAW ${s.playerDraw.length} / DISC ${s.playerDiscard.length}</span>
+          <span>${tr.drawLabel} ${s.playerDraw.length} / ${tr.discLabel} ${s.playerDiscard.length}</span>
         </div>
 
         <div class="heat-readout-box ${s.gaugeBlackout ? 'blackout' : ''}">
-          <span class="hud-label">${s.gaugeBlackout ? 'GAUGE BLACKOUT!' : 'REACTOR HEAT'}</span>
+          <span class="hud-label">${s.gaugeBlackout ? 'GAUGE BLACKOUT!' : tr.heatLabel}</span>
           <div class="heat-number ${heatClass}">${heatReadout}</div>
         </div>
 
         <div class="telemetry-row">
-          <span class="hud-label">AMBANG</span>
+          <span class="hud-label">${tr.thresholdLabel}</span>
           <span class="hud-val ${rangeKnown ? 'tritium' : 'amber'}">${thresholdText}</span>
         </div>
 
         <div class="telemetry-row">
-          <span class="hud-label">ARAH</span>
+          <span class="hud-label">${tr.dirLabel}</span>
           <span class="hud-val">${dirLabel}</span>
         </div>
 
@@ -1154,9 +1177,9 @@ class LiarsReactorApp {
       ticker.innerHTML =
         recent.length > 0
           ? recent
-              .map((ev) => `<div class="ticker-item type-${ev.type}">${escapeHtml(ev.text)}</div>`)
+              .map((ev) => `<div class="ticker-item type-${ev.type}">${escapeHtml(translateDynamicText(ev.text, this.lang))}</div>`)
               .join('')
-          : '<div class="ticker-item">Reaktor aktif. Pilih kartu atau gertak lawan.</div>';
+          : `<div class="ticker-item">${this.lang === 'en' ? 'Reactor online. Play a card or bluff your rivals.' : 'Reaktor aktif. Pilih kartu atau gertak lawan.'}</div>`;
     }
   }
 
@@ -1302,14 +1325,16 @@ class LiarsReactorApp {
 
     // 2. Relic Draft (Boss Clear)
     if (s.phase === 'relic_draft') {
+      const tr = UI_TEXT[this.lang];
+      const isEn = this.lang === 'en';
       const choicesHtml = s.relicChoices
         .map((id, idx) => {
-          const r = RELICS[id];
+          const r = getRelicText(id, this.lang);
           return `
             <button type="button" class="relic-card" data-relic="${id}">
               <span class="relic-tag">[${idx + 1}] ${escapeHtml(r.tag)}</span>
               <div class="relic-name">${escapeHtml(r.name)}</div>
-              <div class="relic-desc">${escapeHtml(r.description)}</div>
+              <div class="relic-desc">${escapeHtml(r.desc)}</div>
             </button>
           `;
         })
@@ -1317,12 +1342,12 @@ class LiarsReactorApp {
 
       layer.innerHTML = `
         <div class="modal-backdrop">
-          <section class="modal-box steel-plate" role="dialog" aria-modal="true" aria-label="Pilih Relic">
+          <section class="modal-box steel-plate" role="dialog" aria-modal="true" aria-label="${escapeAttr(tr.relicDraftTitle)}">
             <div class="hazard-bar"></div>
             <div class="modal-body">
               <div>
-                <h2 class="modal-title">☢ BOSS SEKTOR ${s.floor} TUMBANG — PILIH RELIC</h2>
-                <p class="modal-sub">Pasang 1 modul eksperimental dari bangkai anomali sebelum melanjutkan perjalanan. (Shortcut: 1–3)</p>
+                <h2 class="modal-title">${isEn ? `☢ SECTOR ${s.floor} BOSS CLEARED — ${tr.relicDraftTitle}` : `☢ BOSS SEKTOR ${s.floor} TUMBANG — PILIH RELIC`}</h2>
+                <p class="modal-sub">${tr.relicDraftSub} (Shortcut: 1–3)</p>
               </div>
               <div class="relic-grid">${choicesHtml}</div>
             </div>
@@ -1362,25 +1387,27 @@ class LiarsReactorApp {
 
   private renderDeckModal(layer: Element): void {
     const s = this.state;
+    const tr = UI_TEXT[this.lang];
+    const isEn = this.lang === 'en';
     const curses = s.masterDeck.filter((c) => CARDS[c.id].isCurse).length;
     const upgraded = s.masterDeck.filter((c) => c.upgraded).length;
     const cardsHtml = s.masterDeck.map((inst) => this.renderCardButtonHtml(inst, null, false)).join('');
 
     layer.innerHTML = `
       <div class="modal-backdrop" id="deck-backdrop">
-        <section class="modal-box wide steel-plate" role="dialog" aria-modal="true" aria-label="Master Deck">
+        <section class="modal-box wide steel-plate" role="dialog" aria-modal="true" aria-label="${escapeAttr(tr.deckViewerTitle)}">
           <div class="hazard-bar"></div>
           <div class="modal-body">
             <div class="modal-header-row">
               <div>
-                <h2 class="modal-title">MASTER DECK (${s.masterDeck.length} KARTU)</h2>
+                <h2 class="modal-title">${tr.deckViewerTitle} (${s.masterDeck.length} ${isEn ? 'CARDS' : 'KARTU'})</h2>
                 <p class="modal-sub">
-                  Upgraded (+): <strong style="color:var(--gold)">${upgraded}</strong> •
-                  Kutukan: <strong style="color:var(--curse)">${curses}</strong> •
+                  ${tr.deckUpgradedCount} (+): <strong style="color:var(--gold)">${upgraded}</strong> •
+                  ${tr.deckCurseCount}: <strong style="color:var(--curse)">${curses}</strong> •
                   Draw Pile: <strong>${s.playerDraw.length}</strong> • Discard: <strong>${s.playerDiscard.length}</strong>
                 </p>
               </div>
-              <button type="button" class="btn btn-sm" id="btn-close-deck">✕ TUTUP [ESC]</button>
+              <button type="button" class="btn btn-sm" id="btn-close-deck">${tr.closeEsc}</button>
             </div>
             <div class="deck-grid">${cardsHtml}</div>
           </div>
@@ -1402,42 +1429,46 @@ class LiarsReactorApp {
 
   private renderEncounterModal(layer: Element): void {
     const s = this.state;
-    const enc = s.activeEncounter!;
+    const tr = UI_TEXT[this.lang];
+    const isEn = this.lang === 'en';
+    const enc = getEncounterText(s.activeEncounter!, this.lang);
     const outcome = s.encounterOutcome;
     const isDecon = enc.id === 'decon_bay';
 
     if (outcome) {
       const effectsHtml = outcome.effects
-        .map((eff) => {
-          const isNeg = eff.includes('-1 HP') || eff.toLowerCase().includes('kutukan') || eff.toLowerCase().includes('grudge');
+        .map((rawEff) => {
+          const eff = translateDynamicText(rawEff, this.lang);
+          const lower = eff.toLowerCase();
+          const isNeg = eff.includes('-1 HP') || lower.includes('kutukan') || lower.includes('curse') || lower.includes('grudge');
           return `<span class="outcome-effect-chip ${isNeg ? 'negative' : ''}">${escapeHtml(eff)}</span>`;
         })
         .join('');
 
       layer.innerHTML = `
         <div class="modal-backdrop">
-          <section class="modal-box tritium ${isDecon ? 'decon-bay' : ''} steel-plate" role="dialog" aria-modal="true" aria-label="Hasil Encounter">
+          <section class="modal-box tritium ${isDecon ? 'decon-bay' : ''} steel-plate" role="dialog" aria-modal="true" aria-label="${isEn ? 'Encounter Outcome' : 'Hasil Encounter'}">
             <div class="hazard-bar ${isDecon ? 'tritium' : ''}"></div>
             <div class="modal-body">
-              ${isDecon ? '<div class="decon-banner">✚ DECONTAMINATION BAY // LANTAI HEAL</div>' : ''}
+              ${isDecon ? `<div class="decon-banner">✚ DECONTAMINATION BAY // ${isEn ? 'HEAL FLOOR' : 'LANTAI HEAL'}</div>` : ''}
               <div class="modal-header-row">
                 <div>
-                  <h2 class="modal-title">${escapeHtml(outcome.title)}</h2>
-                  <p class="modal-sub">${escapeHtml(enc.sectorTag)} • ${isDecon ? 'DEKONTAMINASI SELESAI' : 'HASIL EKSPEDISI'}</p>
+                  <h2 class="modal-title">${escapeHtml(translateDynamicText(outcome.title, this.lang))}</h2>
+                  <p class="modal-sub">${escapeHtml(enc.sectorTag)} • ${isDecon ? (isEn ? 'DECONTAMINATION COMPLETE' : 'DEKONTAMINASI SELESAI') : (isEn ? 'EXPEDITION OUTCOME' : 'HASIL EKSPEDISI')}</p>
                 </div>
                 <span class="hud-pill hud-credits"><span class="hud-label">₵</span><span class="hud-val gold">${s.credits}</span></span>
               </div>
 
               <div class="encounter-terminal">
-                <div class="encounter-sector">// LOG TRANSMISI SEKTOR</div>
-                <p class="encounter-story">${escapeHtml(outcome.resultText)}</p>
+                <div class="encounter-sector">${isEn ? '// SECTOR TRANSMISSION LOG' : '// LOG TRANSMISI SEKTOR'}</div>
+                <p class="encounter-story">${escapeHtml(translateDynamicText(outcome.resultText, this.lang))}</p>
               </div>
 
               ${effectsHtml ? `<div class="outcome-effects">${effectsHtml}</div>` : ''}
 
               <div class="modal-actions">
                 <button type="button" class="btn ${isDecon ? 'btn-tritium' : 'btn-primary'}" id="btn-enc-continue">
-                  ${isDecon ? 'LANJUT KE PASAR GELAP ▶ [ENTER]' : 'MASUK PASAR GELAP ▶ [ENTER]'}
+                  ${isEn ? `${tr.encounterContinueBtn} [ENTER]` : isDecon ? 'LANJUT KE PASAR GELAP ▶ [ENTER]' : 'MASUK PASAR GELAP ▶ [ENTER]'}
                 </button>
               </div>
             </div>
@@ -1451,7 +1482,9 @@ class LiarsReactorApp {
       return;
     }
 
-    const visibleChoices = this.getVisibleEncounterChoices();
+    const visibleChoices = this.getVisibleEncounterChoices().map(
+      (c) => enc.choices.find((ec) => ec.id === c.id) ?? c
+    );
     const choicesHtml = visibleChoices
       .map((choice, idx) => {
         const isRoleBonus = choice.requiredRole === s.roleId;
@@ -1476,19 +1509,23 @@ class LiarsReactorApp {
         <section class="modal-box ${isDecon ? 'tritium decon-bay' : ''} steel-plate" role="dialog" aria-modal="true" aria-label="Reactor Encounter">
           <div class="hazard-bar ${isDecon ? 'tritium' : ''}"></div>
           <div class="modal-body">
-            ${isDecon ? '<div class="decon-banner">✚ DECONTAMINATION BAY // LANTAI HEAL</div>' : ''}
+            ${isDecon ? `<div class="decon-banner">✚ DECONTAMINATION BAY // ${isEn ? 'HEAL FLOOR' : 'LANTAI HEAL'}</div>` : ''}
             <div class="modal-header-row">
               <div>
                 <h2 class="modal-title">${escapeHtml(enc.title)}</h2>
                 <p class="modal-sub">
                   ${
                     isDecon
-                      ? `SAFE ROOM SEKTOR ${s.floor} — Persiapan gratis sebelum Boss Sektor ${s.floor + 1} [1–${visibleChoices.length}]`
-                      : `TRANSIT SEKTOR ${s.floor} → ${s.floor + 1} • Pilih tindakanmu [1–${visibleChoices.length}]`
+                      ? isEn
+                        ? `SAFE ROOM SECTOR ${s.floor} — Free prep before Sector ${s.floor + 1} Boss [1–${visibleChoices.length}]`
+                        : `SAFE ROOM SEKTOR ${s.floor} — Persiapan gratis sebelum Boss Sektor ${s.floor + 1} [1–${visibleChoices.length}]`
+                      : isEn
+                        ? `TRANSIT SECTOR ${s.floor} → ${s.floor + 1} • Choose your action [1–${visibleChoices.length}]`
+                        : `TRANSIT SEKTOR ${s.floor} → ${s.floor + 1} • Pilih tindakanmu [1–${visibleChoices.length}]`
                   }
                 </p>
               </div>
-              <button type="button" class="btn btn-sm" id="btn-enc-deck">🃏 DEK [D]</button>
+              <button type="button" class="btn btn-sm" id="btn-enc-deck">🃏 ${tr.deckBtn} [D]</button>
             </div>
 
             <div class="encounter-terminal">
@@ -1517,6 +1554,8 @@ class LiarsReactorApp {
 
   private renderShopModal(layer: Element): void {
     const s = this.state;
+    const tr = UI_TEXT[this.lang];
+    const isEn = this.lang === 'en';
     const shop = s.shop!;
     const player = this.getPlayerSeat();
     const hasBribeDiscount = s.relics.includes('bribe_ledger');
@@ -1524,6 +1563,7 @@ class LiarsReactorApp {
     const shopCardsHtml = shop.cards
       .map((item, idx) => {
         const def = CARDS[item.id];
+        const cardText = getCardText(item.id, false, this.lang);
         const canAfford = s.credits >= item.cost;
         const disabled = item.sold || !canAfford;
         return `
@@ -1539,11 +1579,11 @@ class LiarsReactorApp {
                 <span class="card-cat-dot">${CATEGORY_LABELS[def.category]}</span>
                 <span class="card-badge">${escapeHtml(def.badge)}</span>
               </div>
-              <div class="card-name">${escapeHtml(def.name)}</div>
-              <div class="card-desc">${escapeHtml(def.description)}</div>
+              <div class="card-name">${escapeHtml(cardText.name)}</div>
+              <div class="card-desc">${escapeHtml(cardText.desc)}</div>
               ${def.exhaust ? '<div class="card-flags"><span class="card-exhaust-tag">EXHAUST</span></div>' : ''}
               <div class="shop-price-bar ${item.sold ? 'sold-label' : canAfford ? '' : 'cant-afford'}">
-                <span>${item.sold ? 'TERJUAL' : `BELI`}</span>
+                <span>${item.sold ? tr.shopSoldBtn : tr.shopBuyBtn}</span>
                 <span>${item.sold ? '✓' : `₵ ${item.cost}`}</span>
               </div>
             </button>
@@ -1554,7 +1594,7 @@ class LiarsReactorApp {
 
     const shopRelicsHtml = shop.relics
       .map((item, idx) => {
-        const r = RELICS[item.id];
+        const r = getRelicText(item.id, this.lang);
         const canAfford = s.credits >= item.cost;
         const disabled = item.sold || !canAfford;
         return `
@@ -1567,9 +1607,9 @@ class LiarsReactorApp {
             >
               <span class="relic-tag">${escapeHtml(r.tag)}</span>
               <div class="relic-name">${escapeHtml(r.name)}</div>
-              <div class="relic-desc">${escapeHtml(r.description)}</div>
+              <div class="relic-desc">${escapeHtml(r.desc)}</div>
               <div class="shop-price-bar ${item.sold ? 'sold-label' : canAfford ? '' : 'cant-afford'}">
-                <span>${item.sold ? 'TERPASANG' : 'PASANG RELIK'}</span>
+                <span>${item.sold ? (isEn ? 'EQUIPPED' : 'TERPASANG') : (isEn ? 'INSTALL RELIC' : 'PASANG RELIK')}</span>
                 <span>${item.sold ? '✓' : `₵ ${item.cost}`}</span>
               </div>
             </button>
@@ -1594,8 +1634,8 @@ class LiarsReactorApp {
       pickerHtml = `
         <div class="shop-picker-panel">
           <div class="shop-section-label">
-            <span style="color:var(--gold)">★ PILIH 1 KARTU UNTUK DI-UPGRADE (+) — ₵ ${shop.upgradeCost}</span>
-            <button type="button" class="btn btn-sm" id="btn-cancel-picker">BATAL</button>
+            <span style="color:var(--gold)">★ ${isEn ? `PICK 1 CARD TO UPGRADE (+) — ₵ ${shop.upgradeCost}` : `PILIH 1 KARTU UNTUK DI-UPGRADE (+) — ₵ ${shop.upgradeCost}`}</span>
+            <button type="button" class="btn btn-sm" id="btn-cancel-picker">${isEn ? 'CANCEL' : 'BATAL'}</button>
           </div>
           <div class="shop-picker-grid" data-picker-mode="upgrade">${listHtml}</div>
         </div>
@@ -1609,8 +1649,8 @@ class LiarsReactorApp {
       pickerHtml = `
         <div class="shop-picker-panel" style="border-color: var(--crimson)">
           <div class="shop-section-label">
-            <span style="color:var(--crimson)">🔥 PILIH 1 KARTU UNTUK DIBAKAR PERMANEN — ₵ ${shop.burnCost}</span>
-            <button type="button" class="btn btn-sm" id="btn-cancel-picker">BATAL</button>
+            <span style="color:var(--crimson)">🔥 ${isEn ? `PICK 1 CARD TO INCINERATE PERMANENTLY — ₵ ${shop.burnCost}` : `PILIH 1 KARTU UNTUK DIBAKAR PERMANEN — ₵ ${shop.burnCost}`}</span>
+            <button type="button" class="btn btn-sm" id="btn-cancel-picker">${isEn ? 'CANCEL' : 'BATAL'}</button>
           </div>
           <div class="shop-picker-grid" data-picker-mode="burn">${listHtml}</div>
         </div>
@@ -1626,41 +1666,47 @@ class LiarsReactorApp {
 
     layer.innerHTML = `
       <div class="modal-backdrop">
-        <section class="modal-box wide steel-plate" role="dialog" aria-modal="true" aria-label="Pasar Gelap">
+        <section class="modal-box wide steel-plate" role="dialog" aria-modal="true" aria-label="${escapeAttr(tr.shopTitle)}">
           <div class="hazard-bar"></div>
           <div class="modal-body">
             <div class="modal-header-row">
               <div>
-                <h2 class="modal-title">PASAR GELAP // KORIDOR ${s.floor}</h2>
+                <h2 class="modal-title">${tr.shopTitle} // ${isEn ? 'CORRIDOR' : 'KORIDOR'} ${s.floor}</h2>
                 <p class="modal-sub">
-                  Selundupan suku cadang inti. ${hasBribeDiscount ? '★ DISKON BUKU SUAP -25% AKTIF!' : 'Belanjakan Credits sebelum turun ke Sektor berikutnya.'}
+                  ${
+                    hasBribeDiscount
+                      ? isEn
+                        ? '★ BRIBE LEDGER -25% DISCOUNT ACTIVE!'
+                        : '★ DISKON BUKU SUAP -25% AKTIF!'
+                      : tr.shopSub
+                  }
                 </p>
               </div>
-              <button type="button" class="btn btn-sm" id="btn-shop-deck">🃏 DEK (${s.masterDeck.length}) [D]</button>
+              <button type="button" class="btn btn-sm" id="btn-shop-deck">🃏 ${tr.deckBtn} (${s.masterDeck.length}) [D]</button>
             </div>
 
             <div class="shop-topbar">
               <div style="display:flex;align-items:center;gap:14px;">
                 <span class="shop-credits-big">₵ ${s.credits}</span>
-                <div class="seat-hp" title="HP Kamu">${hpPips}</div>
+                <div class="seat-hp" title="${isEn ? 'Your HP' : 'HP Kamu'}">${hpPips}</div>
               </div>
               <span style="font-size:11px;color:var(--text-dim);">
-                LANTAI BERIKUTNYA: <strong style="color:var(--amber)">SEKTOR ${s.floor + 1}</strong>
+                ${isEn ? 'NEXT FLOOR:' : 'LANTAI BERIKUTNYA:'} <strong style="color:var(--amber)">${tr.sector} ${s.floor + 1}</strong>
               </span>
             </div>
 
             <div>
-              <div class="shop-section-label"><span>RAK KARTU SELUNDUPAN</span></div>
+              <div class="shop-section-label"><span>${tr.shopCardsHeading}</span></div>
               <div class="shop-cards-grid">${shopCardsHtml}</div>
             </div>
 
             <div>
-              <div class="shop-section-label"><span>MODUL RELIK ILEGAL</span></div>
+              <div class="shop-section-label"><span>${tr.shopRelicsHeading}</span></div>
               <div class="shop-relics-grid">${shopRelicsHtml}</div>
             </div>
 
             <div>
-              <div class="shop-section-label"><span>BENGKEL BAWAH TANAH (1× PER KUNJUNGAN)</span></div>
+              <div class="shop-section-label"><span>${tr.shopServicesHeading} (1×)</span></div>
               <div class="shop-services-row">
                 <button
                   type="button"
@@ -1669,10 +1715,10 @@ class LiarsReactorApp {
                   ${canUpgrade ? '' : 'disabled'}
                 >
                   <div class="shop-service-head">
-                    <span>★ UPGRADE KARTU (+)</span>
-                    <span class="shop-service-cost">${shop.upgradedThisShop ? 'SELESAI' : `₵ ${shop.upgradeCost}`}</span>
+                    <span>★ ${tr.shopUpgradeBtn}</span>
+                    <span class="shop-service-cost">${shop.upgradedThisShop ? tr.shopDoneBadge : `₵ ${shop.upgradeCost}`}</span>
                   </div>
-                  <span class="shop-service-desc">Tingkatkan 1 kartu dek ke versi emas (+).</span>
+                  <span class="shop-service-desc">${tr.shopUpgradeDesc}</span>
                 </button>
 
                 <button
@@ -1682,10 +1728,10 @@ class LiarsReactorApp {
                   ${canBurn ? '' : 'disabled'}
                 >
                   <div class="shop-service-head">
-                    <span>🔥 INCINERATE KARTU</span>
-                    <span class="shop-service-cost">${shop.burnedThisShop ? 'SELESAI' : `₵ ${shop.burnCost}`}</span>
+                    <span>🔥 ${tr.shopIncinerateBtn}</span>
+                    <span class="shop-service-cost">${shop.burnedThisShop ? tr.shopDoneBadge : `₵ ${shop.burnCost}`}</span>
                   </div>
-                  <span class="shop-service-desc">Hapus permanen Kutukan / kartu lemah dari dek.</span>
+                  <span class="shop-service-desc">${tr.shopIncinerateDesc}</span>
                 </button>
 
                 <button
@@ -1695,10 +1741,10 @@ class LiarsReactorApp {
                   ${canHeal ? '' : 'disabled'}
                 >
                   <div class="shop-service-head">
-                    <span>♥ TAMBAL HP (+1)</span>
-                    <span class="shop-service-cost">${shop.healedThisShop ? 'SELESAI' : `₵ ${shop.healCost}`}</span>
+                    <span>♥ ${tr.shopPatchSuitBtn}</span>
+                    <span class="shop-service-cost">${shop.healedThisShop ? tr.shopDoneBadge : `₵ ${shop.healCost}`}</span>
                   </div>
-                  <span class="shop-service-desc">${player && player.hp >= player.maxHp ? 'HP sudah penuh.' : 'Pulihkan +1 HP operator.'}</span>
+                  <span class="shop-service-desc">${player && player.hp >= player.maxHp ? (isEn ? 'HP is already full.' : 'HP sudah penuh.') : tr.shopPatchSuitDesc}</span>
                 </button>
               </div>
             </div>
@@ -1707,7 +1753,7 @@ class LiarsReactorApp {
 
             <div class="modal-actions">
               <button type="button" class="btn btn-primary" id="btn-leave-shop">
-                TURUN KE SEKTOR ${s.floor + 1} ▶
+                ${isEn ? `DESCEND TO SECTOR ${s.floor + 1} ▶` : `TURUN KE SEKTOR ${s.floor + 1} ▶`}
               </button>
             </div>
           </div>
@@ -1772,16 +1818,19 @@ class LiarsReactorApp {
 
   private renderEndModal(layer: Element): void {
     const s = this.state;
+    const tr = UI_TEXT[this.lang];
+    const isEn = this.lang === 'en';
     const isWin = s.phase === 'victory';
-    const role = ROLES[s.roleId];
+    const role = getRoleText(s.roleId, this.lang);
     const st = s.stats;
-    const causeText =
-      st.causeOfDeath ||
-      (isWin
-        ? `Seluruh ${s.maxFloors} sektor Sindikat & Core Omega berhasil ditaklukkan tanpa meleleh!`
-        : 'Reaktor melewati ambang kritis di giliranmu.');
+    const causeText = st.causeOfDeath
+      ? translateDynamicText(st.causeOfDeath, this.lang)
+      : isWin
+        ? tr.victorySub
+        : tr.meltdownSub;
 
-    const floorLabel = s.endlessMode ? `ENDLESS L-${s.floor}` : `Sektor ${s.floor}/${s.maxFloors}`;
+    const floorPrefix = isEn ? 'F' : 'L';
+    const floorLabel = s.endlessMode ? `${tr.endless} ${floorPrefix}-${s.floor}` : `${tr.sector} ${s.floor}/${s.maxFloors}`;
 
     layer.innerHTML = `
       <div class="modal-backdrop">
@@ -1789,7 +1838,7 @@ class LiarsReactorApp {
           <div class="hazard-bar ${isWin ? '' : 'crimson'}"></div>
           <div class="modal-body">
             <div>
-              <h2 class="modal-title">${isWin ? '☢ VICTORY // CORE OMEGA CONQUERED' : '☠ MELTDOWN // RUN AUTOPSY'}</h2>
+              <h2 class="modal-title">${isWin ? `☢ ${tr.victoryTitle}` : `☠ ${tr.meltdownTitle}`}</h2>
               <p class="modal-sub">
                 Operator: <strong style="color:${role.accentColor}">${escapeHtml(role.name)}</strong> •
                 Seed: ${escapeHtml(s.seed)}${s.isDaily ? ' (DAILY)' : ''} • ${floorLabel}
@@ -1797,36 +1846,36 @@ class LiarsReactorApp {
             </div>
 
             <div class="autopsy-cause">
-              <strong>DIAGNOSA:</strong> ${escapeHtml(causeText)}
+              <strong>${tr.autopsyCauseLabel}:</strong> ${escapeHtml(causeText)}
             </div>
 
             <div class="autopsy-grid">
-              <div class="autopsy-stat"><span class="k">Final Score</span><span class="v">${s.score.toLocaleString('en-US')}</span></div>
-              <div class="autopsy-stat"><span class="k">Peak Mult</span><span class="v">×${st.peakMultiplier.toFixed(1)}</span></div>
-              <div class="autopsy-stat"><span class="k">Peak Heat</span><span class="v">${Math.round(st.peakHeat)}%</span></div>
-              <div class="autopsy-stat"><span class="k">Turns</span><span class="v">${st.turnsSurvived}</span></div>
+              <div class="autopsy-stat"><span class="k">${tr.score}</span><span class="v">${s.score.toLocaleString('en-US')}</span></div>
+              <div class="autopsy-stat"><span class="k">${tr.autopsyPeakMultLabel}</span><span class="v">×${st.peakMultiplier.toFixed(1)}</span></div>
+              <div class="autopsy-stat"><span class="k">${tr.autopsyPeakHeatLabel}</span><span class="v">${Math.round(st.peakHeat)}%</span></div>
+              <div class="autopsy-stat"><span class="k">${tr.autopsyTurnsLabel}</span><span class="v">${st.turnsSurvived}</span></div>
               <div class="autopsy-stat"><span class="k">Credits ₵</span><span class="v">${s.credits}</span></div>
-              <div class="autopsy-stat"><span class="k">Bluffs Pulled</span><span class="v">${st.bluffsPulled}</span></div>
-              <div class="autopsy-stat"><span class="k">Lies Caught</span><span class="v">${st.liesCaught}</span></div>
-              <div class="autopsy-stat"><span class="k">AIs Fried</span><span class="v">${st.aisFried}</span></div>
-              <div class="autopsy-stat"><span class="k">Bosses</span><span class="v">${st.bossesCleared}</span></div>
+              <div class="autopsy-stat"><span class="k">${tr.autopsyBluffsLabel}</span><span class="v">${st.bluffsPulled}</span></div>
+              <div class="autopsy-stat"><span class="k">${tr.autopsyCaughtLabel}</span><span class="v">${st.liesCaught}</span></div>
+              <div class="autopsy-stat"><span class="k">${tr.autopsyFriedLabel}</span><span class="v">${st.aisFried}</span></div>
+              <div class="autopsy-stat"><span class="k">${tr.autopsyBossesLabel}</span><span class="v">${st.bossesCleared}</span></div>
               <div class="autopsy-stat"><span class="k">Relics / Enc</span><span class="v">${s.relics.length} / ${st.encountersResolved}</span></div>
             </div>
 
             <div class="modal-actions">
               ${
                 isWin && !s.endlessMode
-                  ? '<button type="button" class="btn btn-gold" id="btn-enter-endless">☢ ENTER ENDLESS OVERDRIVE</button>'
+                  ? `<button type="button" class="btn btn-gold" id="btn-enter-endless">${tr.endlessBtn}</button>`
                   : ''
               }
               <button type="button" class="btn btn-tritium" id="btn-share-result">
-                📋 COPY SHARE RESULT
+                📋 ${tr.copyShareBtn}
               </button>
               <button type="button" class="btn btn-primary" id="btn-play-again">
-                ↻ PLAY AGAIN [R]
+                ${tr.restartBtn}
               </button>
               <button type="button" class="btn" id="btn-back-title">
-                TITLE
+                ${tr.backTitle}
               </button>
             </div>
           </div>
@@ -1842,10 +1891,10 @@ class LiarsReactorApp {
     shareBtn?.addEventListener('click', () => {
       const text = this.engine.getShareText();
       navigator.clipboard?.writeText(text).catch(() => {});
-      shareBtn.textContent = '✓ TERSALIN KE CLIPBOARD!';
+      shareBtn.textContent = tr.copiedShareBtn;
       if (this.copiedTimerId !== null) window.clearTimeout(this.copiedTimerId);
       this.copiedTimerId = window.setTimeout(() => {
-        if (shareBtn.isConnected) shareBtn.textContent = '📋 COPY SHARE RESULT';
+        if (shareBtn.isConnected) shareBtn.textContent = `📋 ${tr.copyShareBtn}`;
       }, 1600);
     });
 
